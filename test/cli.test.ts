@@ -745,6 +745,7 @@ test(
     assert.deepEqual(created.mcp, {
       mcpServers: {
         pullcord: {
+          type: 'http',
           url: 'https://hub.example.test/pullcord/mcp',
           headers: { Authorization: `Bearer ${created.key}` },
         },
