@@ -78,7 +78,13 @@ export function requiredString(value: unknown, field: string): string {
 }
 
 export function isoTime(value: unknown): number {
-  return typeof value === 'string' && ISO_TIME.test(value) ? Date.parse(value) : NaN
+  if (typeof value !== 'string' || !ISO_TIME.test(value)) return NaN
+  const calendarDate = value.slice(0, 10)
+  const date = new Date(calendarDate)
+  if (Number.isNaN(date.getTime()) || !date.toISOString().startsWith(calendarDate)) {
+    throw new SourceError('invalid_argument', 'Send a valid calendar date in the signed webhook timestamp.')
+  }
+  return Date.parse(value)
 }
 
 export function requireFresh(value: unknown, now: number): void {
