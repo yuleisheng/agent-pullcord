@@ -419,6 +419,7 @@ export function createApi(
   config: unknown,
   sources: unknown = [],
   allowsMcpOrigin?: (origin: string) => boolean,
+  onError?: (error: Error) => void,
 ) {
   const keys = keyring(config)
   const ingest = createIngest(store, sources)
@@ -483,6 +484,7 @@ export function createApi(
         const status = error instanceof ApiError ? error.status : STORE_STATUS[error.code]
         return json({ code: error.code, message: error.message }, status)
       }
+      if (!request.signal.aborted) onError?.(error as Error)
       return json(
         { code: 'internal_error', message: 'The hub could not handle the request. Try again or contact its operator.' },
         500,

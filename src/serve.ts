@@ -13,11 +13,18 @@ function boundUrl(bound: AddressInfo | string | null): string | undefined {
   return `http://${address}:${bound.port}`
 }
 
-export function createHttpServer(store: Store, keys: unknown, sources: unknown = [], publicUrl?: URL) {
-  const api = createApi(store, keys, sources, (origin) => {
+export function createHttpServer(
+  store: Store,
+  keys: unknown,
+  sources: unknown = [],
+  publicUrl?: URL,
+  onError?: (error: Error) => void,
+) {
+  const allowsMcpOrigin = (origin: string) => {
     const local = boundUrl(server.address())
     return origin === publicUrl?.origin || (local !== undefined && origin === new URL(local).origin)
-  })
+  }
+  const api = createApi(store, keys, sources, allowsMcpOrigin, onError)
   const server = createServer({ requestTimeout: 30_000 }, async (req, res) => {
     try {
       const target = req.url?.startsWith('/') ? req.url : '/'
@@ -92,16 +99,24 @@ export function serve(args: string[]): void {
   const publicUrl = values['public-url'] === undefined ? undefined : parsePublicUrl(values['public-url'])
   const keys = readConfig(values.keys, 'key')
   const sources = readConfig(values.sources ?? DEFAULT_SOURCES, 'source', values.sources === undefined)
+  const printError = (code: string, message: string) =>
+    console.error(values.json ? JSON.stringify({ code, message }) : message)
+  process.stderr.on('error', () => {})
   const store = openHubStore(values.db)
   let server: ReturnType<typeof createHttpServer>
   try {
-    server = createHttpServer(store, keys, sources, publicUrl)
+    server = createHttpServer(store, keys, sources, publicUrl, (error) =>
+      printError(
+        'internal_error',
+        'errcode' in error ? error.stack! : error.stack!.replace(error.message, '(message withheld)'),
+      ),
+    )
   } catch (error) {
     store.close()
     throw error
   }
   server.on('error', (error) => {
-    console.error(values.json ? JSON.stringify({ code: 'network_error', message: error.message }) : error.message)
+    printError('network_error', error.message)
     process.exitCode = 1
     server.close()
   })
