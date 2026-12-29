@@ -491,7 +491,7 @@ export class Store {
     return this.#write(op, id, { epoch: who.epoch, ...args }, who, (now) => fn(this.#held(id, who, now), now), false)
   }
 
-  #write<T>(
+  #write<T extends Task | TaskEvent | { value: unknown } | null>(
     op: string,
     taskId: number | null,
     args: Record<string, unknown>,
@@ -514,15 +514,20 @@ export class Store {
               `Request ID ${who.requestId} was already used for another write. Use a new request ID.`,
             )
           }
-          return JSON.parse(prior.response) as T
+          const response = JSON.parse(prior.response) as T
+          if (response && 'untrusted' in response && response.untrusted.payload === undefined) {
+            response.untrusted.payload = JSON.parse(this.#row(response.id).payload)
+          }
+          return response
         }
       }
       if (expireLeases) this.#expireLeases(now)
       const result = fn(now)
       if (who.requestId !== undefined && result !== null) {
+        const response = 'untrusted' in result ? { ...result, untrusted: { title: result.untrusted.title } } : result
         this.#db
           .prepare('INSERT INTO requests (actor, request_id, write, response, at) VALUES (?, ?, ?, ?, ?)')
-          .run(who.actor, who.requestId, write, JSON.stringify(result), now)
+          .run(who.actor, who.requestId, write, JSON.stringify(response), now)
       }
       return result
     }, false)

@@ -3,6 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { after, beforeEach, test } from 'node:test'
 import { openStore, type IngestInput, type Store, type StoreError } from '../src/store.ts'
 
@@ -275,6 +276,45 @@ test('a write repeated with its request ID returns the first result and changes 
   )
   assert.equal(store.events().length, beforeLog + 1, 'a log appends one event')
   assert.equal(store.task(id).state, 'completed', 'a log changes no state')
+})
+
+test('a long task replays every write from compact and legacy receipts after restart', () => {
+  const payload = { body: 'x'.repeat(64 * 1024) }
+  const { id, queue } = store.ingest(incident('P1', { payload }), source).task
+  const claim = () => store.claim({ queue }, { ...A, requestId: 'claim' })!
+  const claimed = claim()
+  assert.deepEqual(claimed.untrusted, { title: 'incident P1', payload })
+  const holder = { ...A, epoch: claimed.epoch }
+  const renew = (i: number) => store.renew(id, { ...holder, requestId: `renew-${i}` })
+  const renewals = Array.from({ length: 24 }, (_, i) => {
+    now += 300_000
+    return renew(i)
+  })
+  const complete = () => store.complete(id, { ...holder, result: 'fixed', requestId: 'done' })
+  const done = complete()
+  const events = store.events()
+  assert.equal(events.length, 27)
+
+  const replay = () => {
+    assert.deepEqual(claim(), claimed)
+    for (const [i, renewed] of renewals.entries()) assert.deepEqual(renew(i), renewed)
+    assert.deepEqual(complete(), done)
+    assert.deepEqual(store.events(), events)
+  }
+  replay()
+  store.close()
+
+  const db = new DatabaseSync(path)
+  const bytes = db.prepare('SELECT sum(length(CAST(response AS BLOB))) AS bytes FROM requests').get()!.bytes
+  const legacy = db
+    .prepare("UPDATE requests SET response = ? WHERE request_id = 'renew-0'")
+    .run(JSON.stringify(renewals[0]))
+  db.close()
+  assert.equal(legacy.changes, 1)
+  assert.ok(Number(bytes) < payload.body.length, `${bytes} bytes of receipts should fit in less than one payload`)
+
+  store = openStore({ path, clock: () => now })
+  replay()
 })
 
 test('the first memo wins', () => {
