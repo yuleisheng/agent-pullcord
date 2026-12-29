@@ -279,6 +279,43 @@ test(
 )
 
 test(
+  'run blocks without spending an attempt when PULLCORD_TASK is too large to start the command',
+  { skip: process.platform !== 'linux' || process.arch !== 'x64', timeout: 10_000 },
+  async (t) => {
+    const server = await hub(t)
+    const queue = 'incidents/large'
+    const command = [
+      '--',
+      process.execPath,
+      '-e',
+      `require('node:fs').writeFileSync('started', process.env.PULLCORD_TASK)`,
+    ]
+    const marker = join(server.dir, 'started')
+    const large = String(server.seed(queue, 'x'.repeat(150_000)))
+    const blocked = success(await server.call(['run', large, ...command]), 1)
+    assert.equal(existsSync(marker), false)
+    assert.deepEqual([blocked.state, blocked.attempts, blocked.holder], ['blocked', 0, null])
+    assert.match(blocked.reason, /E2BIG/)
+    assert.equal(success(await server.call(['unblock', large], second)).state, 'ready')
+
+    const smaller = String(server.seed(queue, 'x'.repeat(120_000)))
+    assert.equal(success(await server.call(['run', smaller, ...command])).state, 'completed')
+    assert.equal(JSON.parse(readFileSync(marker, 'utf8')).dedupe_key.length, 120_000)
+  },
+)
+
+test('run distinguishes a missing command from a command that exits 127', { timeout: 10_000 }, async (t) => {
+  const server = await hub(t)
+  const id = String(server.seed('incidents/launch', 'missing'))
+  const blocked = success(await server.call(['run', id, '--', join(server.dir, 'missing')]), 127)
+  assert.equal(blocked.state, 'blocked')
+  assert.match(blocked.reason, /ENOENT/)
+  success(await server.call(['unblock', id], second))
+  const failed = success(await server.call(['run', id, '--', process.execPath, '-e', 'process.exit(127)']), 127)
+  assert.deepEqual([failed.state, failed.attempts, failed.reason], ['failed', 1, 'Command exited with status 127.'])
+})
+
+test(
   'run leaves the claim active when it cannot confirm process-group shutdown',
   {
     skip: process.platform === 'win32',

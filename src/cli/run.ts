@@ -10,13 +10,21 @@ const useProcessGroup = process.platform !== 'win32'
 const STOP_GRACE_MS = 2_000
 const STOP_POLL_MS = 25
 
+function startFailure(error: unknown): Exit {
+  const code = (error as NodeJS.ErrnoException).code
+  return {
+    code: code === 'ENOENT' ? 127 : 1,
+    reason:
+      code === 'E2BIG'
+        ? 'Could not start the command (E2BIG). The arguments or environment, including PULLCORD_TASK, are too large.'
+        : `Could not start the command${code ? ` (${code})` : ''}.`,
+  }
+}
+
 function watchExit(child: ChildProcess): Promise<Exit> {
   return new Promise((resolve) => {
-    child.once('error', (error: NodeJS.ErrnoException) => {
-      resolve({
-        code: error.code === 'ENOENT' ? 127 : 1,
-        reason: `Could not start the command${error.code ? ` (${error.code})` : ''}.`,
-      })
+    child.once('error', (error) => {
+      if (!child.pid) resolve(startFailure(error))
     })
     child.once('close', (code, signal) => {
       if (signal) resolve({ code: 128 + constants.signals[signal], reason: `Command was terminated by ${signal}.` })
@@ -87,8 +95,8 @@ export async function run(client: Client, selector: ClaimSelector, command: stri
           env: { ...process.env, PULLCORD_TASK: JSON.stringify(task) },
           stdio: [0, json ? 2 : 1, 2],
         })
-      } catch {
-        exit = { code: 1, reason: 'Could not start the command.' }
+      } catch (error) {
+        exit = startFailure(error)
       }
       if (child) {
         let renewalFailure: unknown
@@ -118,7 +126,7 @@ export async function run(client: Client, selector: ClaimSelector, command: stri
     }
     if (exit?.reason) {
       process.exitCode = exit.code
-      return await client.holder('fail', task, { reason: exit.reason })
+      return await client.holder(child?.pid ? 'fail' : 'block', task, { reason: exit.reason })
     }
     return await client.holder('complete', task)
   } finally {
