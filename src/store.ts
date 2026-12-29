@@ -451,12 +451,19 @@ export class Store {
 
   /**
    * Matching tasks, oldest first, with the event cursor they reflect. Read events after
-   * `cursor` to follow every change from here on.
+   * `cursor` to follow every change from here on. A queue list matches any of its selectors.
    */
-  tasks(filter: { queue?: string; state?: TaskState; labels?: Labels } = {}): { tasks: Task[]; cursor: number } {
-    if (filter.queue !== undefined) checkText(filter.queue, 'queue')
+  tasks(filter: { queue?: string | string[]; state?: TaskState; labels?: Labels } = {}): {
+    tasks: Task[]
+    cursor: number
+  } {
+    let { queue } = filter
+    if (Array.isArray(queue)) {
+      for (const scope of queue) checkText(scope, 'queue')
+      if (queue.length === 1) queue = queue[0]
+    } else if (queue !== undefined) checkText(queue, 'queue')
     return this.#run(() => {
-      const rows = this.#rows(filter.state, filter.queue).filter((row) => hasLabels(row, filter.labels))
+      const rows = this.#rows(filter.state, queue).filter((row) => hasLabels(row, filter.labels))
       return { tasks: rows.map(toTask), cursor: this.#cursor() }
     })
   }
@@ -661,14 +668,21 @@ export class Store {
     }
   }
 
-  #rows(state: TaskState | undefined, queue: string | undefined, order = 'id'): Row[] {
+  #rows(state: TaskState | undefined, queue: string | string[] | undefined, order = 'id'): Row[] {
     const where: string[] = []
     const params: (string | number)[] = []
     if (state !== undefined) {
       where.push('state = ?')
       params.push(state)
     }
-    if (queue !== undefined) {
+    if (Array.isArray(queue)) {
+      if (!queue.length) return []
+      const names = queue.filter((scope) => !scope.endsWith('/'))
+      const prefixes = queue.filter((scope) => scope.endsWith('/'))
+      where.push(`(queue IN (SELECT value FROM json_each(?))
+        OR EXISTS (SELECT 1 FROM json_each(?) WHERE instr(queue, value) = 1))`)
+      params.push(JSON.stringify(names), JSON.stringify(prefixes))
+    } else if (queue !== undefined) {
       where.push(queue.endsWith('/') ? 'instr(queue, ?) = 1' : 'queue = ?')
       params.push(queue)
     }
