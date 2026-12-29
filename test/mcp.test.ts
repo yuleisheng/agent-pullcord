@@ -364,7 +364,7 @@ test(
   'MCP tool discovery and calls preserve HTTP scopes, untrusted data, wait bounds and first-write memos',
   { timeout: 10_000 },
   async (t) => {
-    const { connect, events, untrusted } = await hub(t)
+    const { connect, events, advance, untrusted } = await hub(t)
     const a = await connect(worker)
     const b = await connect(reader)
     const { tools } = (await a.rpc('tools/list')).result
@@ -400,12 +400,15 @@ test(
     await a.call('claim', { queue: 'work/', wait: 31 }, 'invalid_argument')
     await a.call('claim', { queue: 'private' }, 'forbidden')
 
+    await a.call('claim', { queue: 'work/', lease: 10 })
     const before = await events()
+    advance(10_000)
     for (const key of ['k\uD800', 'k\uDC00']) {
       await a.call('memo', { id: 1, key, value: true }, 'invalid_argument')
       await a.call('memo', { id: 1, key }, 'invalid_argument')
     }
     await a.call('memo', { id: 999, key: 'k\uD800' }, 'invalid_argument')
+    advance(-1)
     assert.deepEqual(await events(), before)
 
     const memo = { id: 1, key: 'decision🔥' }
