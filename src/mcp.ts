@@ -170,6 +170,8 @@ async function callTool(
       if (!Object.hasOwn(args, filter)) continue
       const value = args[filter]
       if (typeof value !== 'string') return invalidTool(`${filter} must be a string.`)
+      if (filter === 'queue' && /\p{Surrogate}/u.test(value))
+        return invalidTool('queue must be a well-formed Unicode string.')
       query.set(filter, value)
     }
     if (Object.hasOwn(args, 'labels')) {

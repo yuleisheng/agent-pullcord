@@ -335,6 +335,31 @@ test(
   },
 )
 
+test('MCP list rejects unpaired surrogates before reading another queue', { timeout: 10_000 }, async (t) => {
+  const { connect, ingest, events, advance } = await hub(t)
+  const { call } = await connect(worker)
+  const replacement = 'work/\uFFFD'
+  const emoji = 'work/🔥'
+  ingest(replacement, 'safe')
+  const emojiId = ingest(emoji, 'safe')
+  const claimed = await call('claim', { queue: replacement, lease: 10 })
+  const before = await events()
+
+  advance(10_000)
+  for (const queue of ['work/\uD800', 'work/\uDC00']) {
+    const error = await call('list', { queue }, 'invalid_argument')
+    assert.equal(Object.hasOwn(error, 'tasks'), false)
+  }
+  advance(-1)
+  assert.deepEqual(await events(), before)
+  assert.deepEqual((await call('list', { queue: replacement })).tasks, [claimed])
+  const { tasks } = await call('list', { queue: emoji })
+  assert.deepEqual(
+    tasks.map(({ id }: { id: number }) => id),
+    [emojiId],
+  )
+})
+
 test(
   'MCP tool discovery and calls preserve HTTP scopes, untrusted data, wait bounds and first-write memos',
   { timeout: 10_000 },
