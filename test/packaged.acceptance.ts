@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { execFileSync, spawn } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createHash, createHmac } from 'node:crypto'
 import { once } from 'node:events'
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
@@ -609,6 +609,21 @@ test(
     )
   },
 )
+
+test('the installed CLI reports a single JSON error from init and serve with Node warnings enabled', () => {
+  const { cwd } = temporaryHub('json-errors')
+  const cli = (...args: string[]) =>
+    spawnSync(bin, args, { cwd, env: { PATH: process.env.PATH }, encoding: 'utf8', timeout: 5_000 })
+  const first = cli('--json', 'init')
+  assert.equal(first.status, 0, first.stderr)
+  for (const result of [cli('--json', 'init'), cli('serve', '--listen', 'invalid', '--json')]) {
+    assert.equal(result.status, 1)
+    assert.equal(result.stdout, '')
+    const error = JSON.parse(result.stderr)
+    assert.equal(error.code, 'invalid_argument')
+    assert.ok(error.message)
+  }
+})
 
 test(
   'the installed CLI takes a new hub from init to its first claimed task and configures an MCP agent',
