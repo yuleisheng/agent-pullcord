@@ -88,7 +88,7 @@ interface Session {
   initialized: boolean
   lastUsed: number
   claims: Set<string>
-  pendingClaims: AbortController
+  pendingClaims: Map<AbortController, RpcId>
 }
 
 type Fetch = (request: Request) => Promise<Response>
@@ -124,7 +124,14 @@ function invalidTool(message: string) {
   return toolResult({ code: 'invalid_argument', message }, true)
 }
 
-async function callTool(request: Request, send: Fetch, session: Session, name: string, args: Record<string, unknown>) {
+async function callTool(
+  request: Request,
+  signal: AbortSignal,
+  send: Fetch,
+  session: Session,
+  name: string,
+  args: Record<string, unknown>,
+) {
   const dispatch = async (path: string, body?: Record<string, unknown>) => {
     let nonFiniteNumber = false
     const payload =
@@ -147,7 +154,7 @@ async function callTool(request: Request, send: Fetch, session: Session, name: s
           ...(body && { 'Content-Type': 'application/json' }),
         },
         body: payload,
-        signal: name === 'claim' ? AbortSignal.any([request.signal, session.pendingClaims.signal]) : request.signal,
+        signal,
       }),
     )
   }
@@ -211,7 +218,7 @@ async function callTool(request: Request, send: Fetch, session: Session, name: s
 export function createMcp(readJson: (request: Request) => Promise<unknown>) {
   const sessions = new Map<string, Session>()
   function endSession(id: string) {
-    sessions.get(id)?.pendingClaims.abort()
+    for (const claim of sessions.get(id)?.pendingClaims.keys() ?? []) claim.abort()
     sessions.delete(id)
   }
 
@@ -276,7 +283,7 @@ export function createMcp(readJson: (request: Request) => Promise<unknown>) {
         initialized: false,
         lastUsed: performance.now(),
         claims: new Set(),
-        pendingClaims: new AbortController(),
+        pendingClaims: new Map(),
       })
       return rpcResult(
         id,
@@ -292,6 +299,9 @@ export function createMcp(readJson: (request: Request) => Promise<unknown>) {
     if (!session) return rpcError(id ?? null, -32600, 'Initialize MCP and send the MCP-Session-Id header.', 400)
     if (id === undefined) {
       if (message.method === 'notifications/initialized') session.initialized = true
+      if (message.method === 'notifications/cancelled' && isObject(params)) {
+        for (const [claim, claimId] of session.pendingClaims) if (claimId === params.requestId) claim.abort()
+      }
       if (!message.method.startsWith('notifications/'))
         return rpcError(null, -32600, 'Supply a JSON-RPC ID for requests.', 400)
       return new Response(null, { status: 202, headers: CACHE_HEADERS })
@@ -308,8 +318,18 @@ export function createMcp(readJson: (request: Request) => Promise<unknown>) {
     if (Object.keys(args).some((key) => !Object.hasOwn(selected.inputSchema.properties, key))) {
       return rpcResult(id, invalidTool('Supply only the arguments listed in the tool schema.'))
     }
-    const result = await callTool(request, send, session, selected.name, args)
-    if (selected.name === 'claim' && result.isError && session.pendingClaims.signal.aborted) return sessionNotFound(id)
-    return rpcResult(id, result)
+    const claim = new AbortController()
+    if (selected.name === 'claim') {
+      if (!sessions.has(sessionId!)) return sessionNotFound(id)
+      session.pendingClaims.set(claim, id)
+    }
+    try {
+      const signal = AbortSignal.any([request.signal, claim.signal])
+      const result = await callTool(request, signal, send, session, selected.name, args)
+      if (!result.isError || !claim.signal.aborted) return rpcResult(id, result)
+      return sessions.has(sessionId!) ? rpcError(id, -32000, 'The client canceled this claim.') : sessionNotFound(id)
+    } finally {
+      session.pendingClaims.delete(claim)
+    }
   }
 }
