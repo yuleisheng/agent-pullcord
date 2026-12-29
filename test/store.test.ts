@@ -83,6 +83,37 @@ test('a claim takes the oldest ready task that matches its queue and labels', ()
   assert.equal(store.claim({ queue: 'incidents/' }, B), null)
 })
 
+test('queue claims stop at the first match and read only its payload', (t) => {
+  const labels = { urgency: 'high', team: 'ops' }
+  const first = store.ingest(incident('P\0first', { labels: { urgency: 'high' } }), source).task
+  const match = store.ingest(incident('P\0match', { queue: 'incidents/search', labels }), source).task
+  store.ingest(incident('P3', { labels }), source)
+  store.close()
+
+  const db = new DatabaseSync(path)
+  t.after(() => db.close())
+  const reads = { labels: new Set<number>(), payload: new Set<number>() }
+  for (const [column, ids] of Object.entries(reads)) {
+    db.function(`read_${column}`, { deterministic: true }, (id, value) => {
+      ids.add(Number(id))
+      return value
+    })
+    db.exec(`ALTER TABLE tasks RENAME COLUMN ${column} TO stored_${column};
+             ALTER TABLE tasks ADD COLUMN ${column} TEXT AS (read_${column}(id, stored_${column}));`)
+  }
+  store = new Store(db, () => now)
+
+  assert.equal(store.claim({ queue: 'incidents/', labels }, A)?.dedupeKey, 'P\0match')
+  assert.deepEqual(reads.payload, new Set([match.id]))
+  assert.deepEqual(reads.labels, new Set([first.id, match.id]))
+
+  reads.payload.clear()
+  reads.labels.clear()
+  assert.equal(store.claim({ queue: first.queue }, B)?.dedupeKey, 'P\0first')
+  assert.deepEqual(reads.payload, new Set([first.id]))
+  assert.deepEqual(reads.labels, new Set([first.id]))
+})
+
 test('a holder write succeeds until its lease ends and fails from that moment', () => {
   const id = store.ingest(incident('P1', { retry: 'safe' }), source).task.id
   const filter = { queue: 'incidents/checkout', leaseMs: 10_000 }

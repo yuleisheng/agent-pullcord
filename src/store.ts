@@ -304,7 +304,7 @@ export class Store {
     return this.#write('claim', id ?? null, args, who, (now) => {
       const row =
         id === undefined
-          ? this.#rows('ready', queue, 'ready_at, id').find((candidate) => hasLabels(candidate, labels))
+          ? this.#firstReady(queue, labels)
           : this.#get(`${this.#selectTasks} WHERE id = ? AND state = 'ready'`, id)
       if (!row) return null
       return toTask(
@@ -673,7 +673,18 @@ export class Store {
     }
   }
 
-  #rows(state: TaskState | undefined, queue: string | string[] | undefined, order = 'id'): Row[] {
+  #firstReady(queue: string, labels: Labels | undefined): Row | undefined {
+    const ordered = `WHERE state = 'ready' AND ${queuePredicate(queue)} ORDER BY ready_at, id`
+    if (!labels || Object.keys(labels).length === 0) return this.#get(`${this.#selectTasks} ${ordered} LIMIT 1`, queue)
+
+    const candidates = this.#db.prepare(`SELECT id, labels FROM tasks ${ordered}`).iterate(queue)
+    for (const row of candidates) {
+      const candidate = row as Pick<Row, 'id' | 'labels'>
+      if (hasLabels(candidate, labels)) return this.#row(candidate.id)
+    }
+  }
+
+  #rows(state: TaskState | undefined, queue: string | string[] | undefined): Row[] {
     const where: string[] = []
     const params: (string | number)[] = []
     if (state !== undefined) {
@@ -688,11 +699,11 @@ export class Store {
         OR EXISTS (SELECT 1 FROM json_each(?) WHERE instr(queue, value) = 1))`)
       params.push(JSON.stringify(names), JSON.stringify(prefixes))
     } else if (queue !== undefined) {
-      where.push(queue.endsWith('/') ? 'instr(queue, ?) = 1' : 'queue = ?')
+      where.push(queuePredicate(queue))
       params.push(queue)
     }
     return this.#all(
-      `${this.#selectTasks} ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY ${order}`,
+      `${this.#selectTasks} ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY id`,
       ...params,
     )
   }
@@ -787,7 +798,11 @@ function toTask(row: Row): Task {
   }
 }
 
-function hasLabels(row: Row, wanted: Labels | undefined): boolean {
+function queuePredicate(queue: string): string {
+  return queue.endsWith('/') ? 'instr(queue, ?) = 1' : 'queue = ?'
+}
+
+function hasLabels(row: Pick<Row, 'labels'>, wanted: Labels | undefined): boolean {
   if (!wanted) return true
   const labels = JSON.parse(row.labels) as Labels
   return Object.entries(wanted).every(([key, value]) => labels[key] === value)
