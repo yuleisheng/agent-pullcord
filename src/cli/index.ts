@@ -33,7 +33,10 @@ Oversight:
 
 Remote commands use PULLCORD_URL and PULLCORD_KEY.
 Single task writes accept --request-id <id>. Reuse it only to retry the same write.
-This excludes run, which can execute a command with external effects.`
+The run command has external effects and does not accept --request-id.
+With --request-id, claim returns the original epoch without saving it locally.
+For renew, complete, fail, release and block, pass --epoch <n> from the claim.
+These commands require --epoch with --request-id and otherwise default to the saved epoch.`
 
 function options<T extends ParseArgsOptionsConfig>(args: string[], schema: T, min: number, max = min) {
   let parsed
@@ -179,6 +182,15 @@ async function dispatch(command: string, args: string[], json: boolean): Promise
 
   const client = new Client()
   const writeOptions = { 'request-id': { type: 'string' } } as const
+  const holderOptions = { ...writeOptions, epoch: { type: 'string' } } as const
+
+  function holderClaim(task: string, values: { epoch?: string; 'request-id'?: string }) {
+    const id = integer(task, 1, 'task ID')
+    if (values.epoch !== undefined) return { id, epoch: integer(values.epoch, 1, 'epoch') }
+    if (values['request-id'] !== undefined) invalid('With --request-id, pass --epoch from the original claim.')
+    return client.savedClaim(id)
+  }
+
   switch (command) {
     case 'tasks': {
       const { values } = options(args, { queue: { type: 'string' }, state: { type: 'string' } }, 0)
@@ -220,12 +232,9 @@ async function dispatch(command: string, args: string[], json: boolean): Promise
       const {
         positionals: [id],
         values,
-      } = options(args, { ...writeOptions, lease: { type: 'string' } }, 1)
+      } = options(args, { ...holderOptions, lease: { type: 'string' } }, 1)
       const lease = seconds(values.lease, '--lease')
-      return client.holder(command, client.savedClaim(integer(id, 1, 'task ID')), {
-        lease,
-        request_id: values['request-id'],
-      })
+      return client.holder(command, holderClaim(id, values), { lease, request_id: values['request-id'] })
     }
     case 'complete':
     case 'fail':
@@ -238,13 +247,13 @@ async function dispatch(command: string, args: string[], json: boolean): Promise
       } = options(
         args,
         {
-          ...writeOptions,
+          ...holderOptions,
           ...(command === 'fail' && { retry: { type: 'boolean' } }),
         },
         count,
         command === 'complete' ? 2 : count,
       )
-      const claim = client.savedClaim(integer(id, 1, 'task ID'))
+      const claim = holderClaim(id, values)
       const body =
         command === 'complete'
           ? { result: text }
@@ -340,18 +349,21 @@ try {
   }
 } catch (error) {
   const code = error instanceof CliError || error instanceof StoreError ? error.code : 'internal_error'
-  const request_id = error instanceof CliError && command !== 'run' ? error.requestId : undefined
+  const { requestId: request_id, epoch } = error instanceof CliError && command !== 'run' ? error : {}
   let message = error instanceof Error ? error.message : 'The command could not finish.'
   if (request_id) {
     const option = /^\w[\w.:/-]*$/.test(request_id)
       ? `--request-id ${request_id}`
       : `the original --request-id value: ${JSON.stringify(request_id)}`
     message += ` The write may have succeeded. Retry the same command with the same key and ${option}`
+    if (epoch !== undefined) message += ` --epoch ${epoch}`
+    if (command === 'claim')
+      message += '\nThis retry does not save the epoch. Use --epoch from the result on later holder commands.'
   } else if (code === 'network_error') {
     message +=
       command === 'run' ? ' Check the task and any external effects before running the command again.' : ' Try again.'
   }
-  process.stderr.write(`${json ? JSON.stringify({ code, message, request_id }) : `${code}: ${message}`}\n`)
+  process.stderr.write(`${json ? JSON.stringify({ code, message, request_id, epoch }) : `${code}: ${message}`}\n`)
   process.exitCode = 1
 } finally {
   if (emitWarning) process.emitWarning = emitWarning

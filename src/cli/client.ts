@@ -6,16 +6,20 @@ import { parsePublicUrl } from '../config.ts'
 
 export const DEFAULT_URL = 'http://127.0.0.1:7337'
 
+type WriteBody = Record<string, unknown> & { request_id?: string; epoch?: number }
+
 export class CliError extends Error {
   readonly code: string
   readonly status?: number
   readonly requestId?: string
+  readonly epoch?: number
 
-  constructor(code: string, message: string, status?: number, requestId?: string) {
+  constructor(code: string, message: string, status?: number, write?: WriteBody) {
     super(message)
     this.code = code
     this.status = status
-    this.requestId = requestId
+    this.requestId = write?.request_id
+    this.epoch = write?.epoch
   }
 }
 
@@ -35,7 +39,6 @@ export function hubUrl(value = process.env.PULLCORD_URL ?? DEFAULT_URL): URL {
 
 export type Claim = { id: number; epoch: number }
 export type ClaimSelector = { queue: string; labels?: Record<string, string> } | { id: number }
-type WriteBody = Record<string, unknown> & { request_id?: string }
 
 export class Client {
   readonly #url = hubUrl()
@@ -64,7 +67,7 @@ export class Client {
       const message = response
         ? 'The connection to the hub ended before its response was read.'
         : 'No response from the hub. Check PULLCORD_URL.'
-      throw new CliError('network_error', message, response?.status, body?.request_id)
+      throw new CliError('network_error', message, response?.status, body)
     }
     let data: unknown
     try {
@@ -102,6 +105,7 @@ export class Client {
     if (!Number.isSafeInteger(task?.id) || task.id < 1 || !Number.isSafeInteger(task.epoch) || task.epoch < 1) {
       throw new CliError('invalid_response', 'The hub returned no valid task ID and epoch for the claim.')
     }
+    if (options.request_id !== undefined) return task
     try {
       const file = this.#claimFile(task.id)
       const temporary = `${file}.${randomUUID()}`
@@ -131,7 +135,7 @@ export class Client {
       return { id, epoch }
     } catch (error) {
       if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
-        invalid(`No epoch is saved for task ${id} with this hub and key. Claim it with pullcord first.`)
+        invalid(`No epoch is saved for task ${id} with this hub and key. Pass --epoch from the original claim.`)
       }
       throw error
     }

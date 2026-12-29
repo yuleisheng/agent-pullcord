@@ -137,16 +137,20 @@ async function hub(t: TestContext) {
   }
 }
 
-async function loseReplies(
+async function dropConnections(
   t: TestContext,
   server: Awaited<ReturnType<typeof hub>>,
   path: string,
-  ...losses: ('headers' | 'body')[]
+  ...losses: ('request' | 'headers' | 'body')[]
 ) {
   const proxy = createServer((req, res) => {
+    const loss = req.url === path && losses.shift()
+    if (loss === 'request') {
+      res.destroy()
+      return
+    }
     const upstream = request(server.url + req.url, { method: req.method, headers: req.headers }, (reply) => {
-      const loss = req.url === path && reply.statusCode === 200 && losses.shift()
-      if (loss) {
+      if (loss && reply.statusCode === 200) {
         reply.resume()
         if (loss === 'headers') res.destroy()
         else {
@@ -168,7 +172,7 @@ test('a CLI claim retried after lost replies takes only the original task', { ti
   const queue = 'incidents/retry'
   const older = server.seed(queue, 'older')
   const newer = server.seed(queue, 'newer')
-  const command = await loseReplies(t, server, '/tasks/claim', 'headers', 'body')
+  const command = await dropConnections(t, server, '/tasks/claim', 'headers', 'body')
   const args = ['claim', queue, '--lease', '10s']
   const lost = failure(await command.call(args), 'network_error')
   assert.ok(lost.request_id)
@@ -189,10 +193,65 @@ test('a CLI claim retried after lost replies takes only the original task', { ti
     [['task.claimed', older, lost.request_id]],
   )
 
-  const finish = ['complete', String(older), 'resolved', '--request-id', 'finish']
+  const finish = ['complete', String(older), 'resolved', '--epoch', String(claimed.epoch), '--request-id', 'finish']
   const done = success(await command.call(finish))
   assert.equal(done.state, 'completed')
   assert.deepEqual(success(await command.call(finish)), done)
+})
+
+test('a claim replay cannot release a lease or replace a newer saved epoch', { timeout: 10_000 }, async (t) => {
+  const server = await hub(t)
+  const queue = 'incidents/replay'
+  const id = server.seed(queue, 'task', 'safe')
+  const claim = ['claim', queue, '--lease', '10s', '--request-id', 'original']
+  const original = success(await server.call(claim))
+  const dir = directory(t)
+  writeFileSync(join(dir, 'state'), 'not a directory')
+  const replay = await cli(t, dir, server.url).call(claim)
+  assert.equal(server.store.task(id).state, 'claimed')
+  assert.deepEqual(server.store.events({ after: 2 }), [])
+  assert.deepEqual(success(replay), original)
+
+  server.setTime(clockStart + 10_000)
+  assert.equal(success(await server.call(['claim', queue])).epoch, 2)
+  assert.deepEqual(success(await server.call(claim)), original)
+  failure(await server.call(['complete', String(id), 'old', '--epoch', String(original.epoch)]), 'claim_lost')
+  assert.equal(success(await server.call(['complete', String(id), 'new'])).epoch, 2)
+})
+
+test('retrying an undelivered completion cannot use a later lease of the same key', { timeout: 10_000 }, async (t) => {
+  const server = await hub(t)
+  const queue = 'incidents/undelivered'
+  const id = server.seed(queue, 'task', 'safe')
+  const command = await dropConnections(t, server, `/tasks/${id}/complete`, 'request')
+  assert.equal(success(await command.call(['claim', queue, '--lease', '10s'])).epoch, 1)
+  const args = ['complete', String(id), 'late']
+  const lost = failure(await command.call(args), 'network_error')
+  server.setTime(clockStart + 10_000)
+  assert.equal(success(await command.call(['claim', queue])).epoch, 2)
+  const before = server.store.events()
+  const retry = [...args, '--request-id', lost.request_id]
+  failure(await command.call(retry), 'invalid_argument')
+  assert.equal(lost.epoch, 1)
+  assert.match(lost.message, /--epoch 1/)
+  failure(await command.call([...retry, '--epoch', String(lost.epoch)]), 'claim_lost')
+  assert.equal(server.store.task(id).state, 'claimed')
+  assert.deepEqual(server.store.events(), before)
+})
+
+test('a lost release reply replays the original result after a new claim', { timeout: 10_000 }, async (t) => {
+  const server = await hub(t)
+  const queue = 'incidents/released'
+  const id = server.seed(queue, 'task')
+  const command = await dropConnections(t, server, `/tasks/${id}/release`, 'headers')
+  assert.equal(success(await command.call(['claim', queue])).epoch, 1)
+  const args = ['release', String(id)]
+  const lost = failure(await command.call(args), 'network_error')
+  assert.equal(success(await command.call(['claim', queue])).epoch, 2)
+  const replay = success(await command.call([...args, '--request-id', lost.request_id, '--epoch', String(lost.epoch)]))
+  assert.deepEqual([replay.state, replay.epoch, replay.attempts], ['ready', 1, 0])
+  assert.equal(server.store.task(id).state, 'claimed')
+  assert.deepEqual(server.store.events({ after: 4 }), [])
 })
 
 test('run does not repeat a command when its completion reply is lost', { timeout: 10_000 }, async (t) => {
@@ -200,7 +259,7 @@ test('run does not repeat a command when its completion reply is lost', { timeou
   const queue = 'incidents/effects'
   const id = server.seed(queue, 'first')
   const spare = server.seed(queue, 'second')
-  const command = await loseReplies(t, server, `/tasks/${id}/complete`, 'headers')
+  const command = await dropConnections(t, server, `/tasks/${id}/complete`, 'headers')
   const child = ['--', process.execPath, '-e', `require('node:fs').appendFileSync('effects', 'x')`]
   failure(await command.call(['run', queue, '--request-id', 'unsafe', ...child]), 'invalid_argument')
   const lost = failure(await command.call(['run', queue, ...child]), 'network_error')
