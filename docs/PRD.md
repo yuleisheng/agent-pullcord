@@ -122,6 +122,10 @@ These are the expectations tests are written from. Change one only through a rev
 
 Agent endpoints take `Authorization: Bearer <key>`. Task JSON uses snake_case fields; timestamps are Unix milliseconds. Titles and payloads appear only inside `untrusted`.
 
+The hub preserves embedded NUL (`\u0000` in JSON). Identifiers, queue selectors, memo keys, titles, results and reasons must be well-formed Unicode. An unpaired UTF-16 surrogate in one of these fields returns `400 invalid_argument` without a state change, receipt or event. Payloads, labels, memo values and log notes keep their JSON encoding.
+
+Existing databases need no migration. The hub reads the stored text without rewriting old events or receipts. It cannot distinguish a character already replaced with `�` from a literal `�`.
+
 - **Ingest:**
   - `POST /ingest/:source`: verifies the configured source's signature on the exact request bytes; it does not use agent keys. A supported delivery may create or cancel a task. A duplicate, ignored event, or resolution with no matching active task also answers `202 {}`. Unknown sources return `404 not_found`; bad signatures or stale actionable events return `401 unauthorized`; malformed signed payloads return `400 invalid_argument`.
   - The hub gets `name` (used as `:source` and the dedupe namespace), `provider`, `queue`, `secret`, and optional `retry` from each source entry. The producer cannot choose the queue or retry policy. `serve` loads the JSON array once from `pullcord-sources.json` or `--sources <path>`.

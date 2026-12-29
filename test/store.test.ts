@@ -288,6 +288,88 @@ test('the first memo wins', () => {
   assert.equal(store.events().filter((e) => e.type === 'task.memo').length, 1)
 })
 
+test('memo keys, results and request IDs keep text after NUL across replay and restart', () => {
+  const id = store.ingest(incident('P1'), source).task.id
+  const { epoch } = store.claim({ id }, A)!
+  const first = { ...A, requestId: 'write\0a' }
+  const second = { ...A, requestId: 'write\0b' }
+  assert.equal(store.memo(id, 'team\0a', true, first), true)
+  assert.equal(store.memo(id, 'team\0b', false, second), false)
+  const finish = { ...A, epoch, result: 'checked\0通过🔥', requestId: 'write\0c' }
+  const done = store.complete(id, finish)
+  assert.equal(done.result, finish.result)
+
+  store.close()
+  store = openStore({ path, clock: () => now })
+  assert.deepEqual(store.task(id), { ...done, memos: { 'team\0a': true, 'team\0b': false } })
+  assert.equal(store.memo(id, 'team\0a', false, B), true)
+  assert.equal(store.memo(id, 'team\0b', false, second), false)
+  assert.deepEqual(store.complete(id, finish), done)
+  assert.deepEqual(
+    store.events({ after: 2 }).map(({ requestId, data }) => [requestId, data]),
+    [
+      [first.requestId, { key: 'team\0a', value: true }],
+      [second.requestId, { key: 'team\0b', value: false }],
+      [finish.requestId, { epoch, leaseExpiresAt: null, result: finish.result }],
+    ],
+  )
+})
+
+test('text after NUL distinguishes deliveries, queue prefixes and claim holders', () => {
+  const queue = 'ops\0🔥/checkout'
+  const input = incident('P\0二', { queue })
+  store.ingest(incident('P\0一', { queue: 'ops\0other/checkout' }), source)
+  const { task } = store.ingest(input, source)
+  assert.equal(task.dedupeKey, input.dedupeKey)
+  assert.equal(task.untrusted.title, input.title)
+  assert.equal(store.taskQueue(task.id), queue)
+  assert.deepEqual(store.ingest(input, source), { created: false, task })
+  assert.deepEqual(store.events().at(-1)?.data, { queue, source: input.source, dedupeKey: input.dedupeKey })
+
+  const actor = 'agent\0一'
+  const claim = store.claim({ queue: 'ops\0🔥/' }, { actor })!
+  assert.equal(claim.id, task.id)
+  assert.equal(store.events().at(-1)?.actor, actor)
+  const reason = 'waiting\0for approval'
+  assert.equal(
+    code(() => store.block(task.id, { actor: 'agent', epoch: claim.epoch, reason })),
+    'claim_lost',
+  )
+  store.block(task.id, { actor, epoch: claim.epoch, reason })
+  assert.equal(store.task(task.id).reason, reason)
+})
+
+test('unpaired surrogates cannot alias the replacement character or consume a request ID', () => {
+  const key = 's\uFFFD'
+  const bad = 's\uD800'
+  const id = store.ingest(incident(key), source).task.id
+  const write = { ...A, requestId: 'memo' }
+  store.memo(id, key, true, { ...A, requestId: key })
+  for (const attempt of [
+    () => store.ingest(incident(bad, { title: 'duplicate?' }), source),
+    () => store.ingest(incident('P2', { title: '\uDC00' }), source),
+    () => store.ingest(incident('P2', { correlationKey: bad }), source),
+    () => store.cancelFromSource('pagerduty', bad, { ...source, reason: 'resolved' }),
+    () => store.cancel(id, { ...source, reason: bad }),
+    () => store.claim({ queue: bad }, A),
+    () => store.claim({ id }, { actor: bad }),
+    () => store.memo(id, bad, false, write),
+    () => store.memo(id, key, true, { ...A, requestId: bad }),
+  ]) {
+    assert.equal(code(attempt), 'invalid_argument')
+  }
+  assert.deepEqual(store.events({ after: 2 }), [])
+  assert.equal(store.memo(id, 's🔥', false, write), false)
+  assert.deepEqual(store.task(id).memos, { [key]: true, 's🔥': false })
+  const { epoch } = store.claim({ id }, A)!
+  const finish = { ...A, epoch, requestId: 'finish' }
+  assert.equal(
+    code(() => store.complete(id, { ...finish, result: bad })),
+    'invalid_argument',
+  )
+  assert.equal(store.complete(id, { ...finish, result: key }).result, key)
+})
+
 function openInChild(path: string): string {
   const script = `
     import { openStore } from ${JSON.stringify(new URL('../src/store.ts', import.meta.url).href)}
