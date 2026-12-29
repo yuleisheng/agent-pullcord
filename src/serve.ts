@@ -111,12 +111,3 @@ export function serve(args: string[]): void {
     if (url) console.log(values.json ? JSON.stringify({ url }) : `Listening on ${url}`)
   })
 }
-
-if (import.meta.main) {
-  try {
-    serve(process.argv.slice(2))
-  } catch (error) {
-    console.error(error instanceof Error ? error.message : 'The hub could not start.')
-    process.exitCode = 1
-  }
-}

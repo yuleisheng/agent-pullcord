@@ -12,7 +12,8 @@ import { createHttpServer } from '../src/serve.ts'
 import { openStore, type Retry } from '../src/store.ts'
 
 const dir = mkdtempSync(join(tmpdir(), 'pullcord-http-'))
-const executable = fileURLToPath(new URL('../src/serve.ts', import.meta.url))
+const cli = fileURLToPath(new URL('../src/cli/index.ts', import.meta.url))
+const serve = ['--disable-warning=ExperimentalWarning', cli, 'serve']
 const reader = 'a1'.repeat(32)
 const blind = 'b2'.repeat(32)
 const exact = 'd4'.repeat(32)
@@ -61,7 +62,7 @@ function fixture(name: string) {
 }
 
 function args(db: string, keys: string): string[] {
-  return ['--disable-warning=ExperimentalWarning', executable, '--db', db, '--keys', keys, '--listen', '127.0.0.1:0']
+  return ['--db', db, '--keys', keys, '--listen', '127.0.0.1:0']
 }
 
 function client(origin: string) {
@@ -86,7 +87,7 @@ function client(origin: string) {
 async function start(db: string, keys: string, clock?: number, sources?: string) {
   const flags = clock === undefined ? [] : ['--import', `data:text/javascript,Date.now=()=>${clock}`]
   const sourceFlags = sources === undefined ? [] : ['--sources', sources]
-  const child = spawn(process.execPath, [...flags, ...args(db, keys), ...sourceFlags], {
+  const child = spawn(process.execPath, [...flags, ...serve, ...args(db, keys), ...sourceFlags], {
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   const done = once(child, 'close')
@@ -280,6 +281,33 @@ test(
   },
 )
 
+test('npm run serve answers HTTP requests on its reported loopback URL', { timeout: 10_000 }, async (t) => {
+  const { db, keys, checkout } = fixture('npm-serve')
+  const group = process.platform !== 'win32'
+  const child = spawn('npm', ['run', '--silent', 'serve', '--', '--json', ...args(db, keys)], {
+    cwd: new URL('..', import.meta.url),
+    detached: group,
+    stdio: ['ignore', 'pipe', 'inherit'],
+  })
+  const done = once(child, 'close')
+  t.after(async () => {
+    if (child.pid && child.exitCode === null && child.signalCode === null) {
+      if (group) process.kill(-child.pid, 'SIGTERM')
+      else child.kill()
+    }
+    await done
+  })
+
+  for await (const line of createInterface({ input: child.stdout })) {
+    const { url } = JSON.parse(line)
+    assert.match(url, /^http:\/\/127\.0\.0\.1:[1-9]\d*$/)
+    const task = await ok(await client(url).get(`/tasks/${checkout}`, reader))
+    assert.equal(task.id, checkout)
+    return
+  }
+  assert.fail('npm run serve exited before reporting a listening URL')
+})
+
 test('serve rejects malformed listen addresses before opening storage or a listener', () => {
   const keys = join(dir, 'listen.json')
   const db = join(dir, 'listen.db')
@@ -290,7 +318,7 @@ test('serve rejects malformed listen addresses before opening storage or a liste
     flags[flags.length - 1] = address
     const result = spawnSync(
       process.execPath,
-      ['--import', `data:text/javascript,${encodeURIComponent(guard)}`, ...flags],
+      ['--import', `data:text/javascript,${encodeURIComponent(guard)}`, ...serve, ...flags],
       { encoding: 'utf8', timeout: 5_000 },
     )
     assert.equal(result.status, 1, address)
@@ -302,7 +330,10 @@ test('serve rejects malformed listen addresses before opening storage or a liste
 test('serve fails closed on a malformed key file without printing its contents', () => {
   const keys = join(dir, 'invalid.json')
   writeFileSync(keys, reader)
-  const result = spawnSync(process.execPath, args(join(dir, 'invalid.db'), keys), { encoding: 'utf8', timeout: 5_000 })
+  const result = spawnSync(process.execPath, [...serve, ...args(join(dir, 'invalid.db'), keys)], {
+    encoding: 'utf8',
+    timeout: 5_000,
+  })
   assert.equal(result.status, 1)
   assert.match(result.stderr, /key file is not valid JSON/)
   assert.equal((result.stdout + result.stderr).includes(reader), false)
