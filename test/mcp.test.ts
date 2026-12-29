@@ -76,7 +76,7 @@ async function hub(t: TestContext) {
   const address = server.address()
   assert.ok(address && typeof address !== 'string')
   const url = `http://127.0.0.1:${address.port}`
-  const request = (key: string, headers: HeadersInit = {}, method = 'POST', message?: unknown) =>
+  const request = (key: string, headers: HeadersInit = {}, method = 'POST', message?: unknown, signal?: AbortSignal) =>
     fetch(`${url}/mcp`, {
       method,
       headers: {
@@ -89,7 +89,7 @@ async function hub(t: TestContext) {
         typeof message === 'string' || message === undefined
           ? message
           : JSON.stringify({ jsonrpc: '2.0', ...(message as object) }),
-      signal: AbortSignal.timeout(5_000),
+      signal: signal ?? AbortSignal.timeout(5_000),
     })
 
   async function connect(key: string, origin?: string, protocolVersion = version) {
@@ -107,7 +107,7 @@ async function hub(t: TestContext) {
       'MCP-Protocol-Version': protocolVersion,
       ...(origin && { Origin: origin }),
     }
-    const send = (message: object) => request(key, headers, 'POST', message)
+    const send = (message: object, signal?: AbortSignal) => request(key, headers, 'POST', message, signal)
     const notification = await send({ method: 'notifications/initialized' })
     assert.equal(notification.status, 202)
     assert.equal(await notification.text(), '')
@@ -127,7 +127,18 @@ async function hub(t: TestContext) {
       if (code !== undefined) assert.equal(result.structuredContent.code, code)
       return result.structuredContent
     }
-    return { session, headers, rpc, call }
+    const startClaim = async (queue: string, signal?: AbortSignal) => {
+      const firstPoll = new Promise<void>((resolve) => {
+        onAccess = resolve
+      })
+      const response = send(
+        { id: queue, method: 'tools/call', params: { name: 'claim', arguments: { queue, wait: 30, lease: 10 } } },
+        signal,
+      )
+      await firstPoll
+      return { queue, response }
+    }
+    return { session, headers, rpc, call, startClaim }
   }
   const events = async () => {
     const response = await fetch(`${url}/events`, { headers: { Authorization: `Bearer ${watcher}` } })
@@ -137,14 +148,11 @@ async function hub(t: TestContext) {
   return {
     connect,
     request,
+    server,
     url,
     events,
     untrusted,
     ingest,
-    nextAccess: () =>
-      new Promise<void>((resolve) => {
-        onAccess = resolve
-      }),
     advance: (ms: number) => {
       time += ms
     },
@@ -185,43 +193,63 @@ test(
 )
 
 test('ending an MCP session stops only its pending claims and keeps its leases', { timeout: 10_000 }, async (t) => {
-  const { connect, request, nextAccess, ingest, events } = await hub(t)
+  const { connect, request, ingest, events } = await hub(t)
   const ending = await connect(worker)
   const live = await connect(worker)
   const held = await ending.call('claim', { queue: 'work/alerts', request_id: 'held' })
   const cursor = (await events()).length
 
   t.mock.timers.enable({ apis: ['setTimeout'] })
-  const firstPoll = nextAccess()
-  const pending = request(worker, ending.headers, 'POST', {
-    id: 'pending',
-    method: 'tools/call',
-    params: { name: 'claim', arguments: { queue: 'work/late', wait: 30, lease: 10 } },
-  })
-  await firstPoll
-  const otherPoll = nextAccess()
-  const other = live.call('claim', { queue: 'work/live', wait: 30, request_id: 'live' })
-  await otherPoll
+  const pending = [await ending.startClaim('work/first'), await ending.startClaim('work/second')]
+  const other = await live.startClaim('work/live')
   assert.equal((await request(worker, ending.headers, 'DELETE')).status, 204)
 
-  const late = ingest('work/late', 'manual')
-  const available = ingest('work/live', 'manual')
+  const late = pending.map(({ queue }) => ingest(queue, 'manual'))
+  const available = ingest(other.queue, 'manual')
   t.mock.timers.tick(1_000)
-  const [stopped, claimed] = await Promise.all([pending, other])
-  assert.equal((await live.call('show', { id: late })).state, 'ready')
-  assert.equal(stopped.status, 404)
-  const message = await stopped.json()
-  assert.deepEqual([message.id, message.error.code], ['pending', -32000])
-  assert.equal(claimed.id, available)
+  const claimed = await other.response
+  assert.equal(claimed.status, 200)
+  assert.equal((await claimed.json()).result.structuredContent.id, available)
+  for (const id of late) assert.equal((await live.call('show', { id })).state, 'ready')
+  for (const { queue, response } of pending) {
+    const stopped = await response
+    assert.equal(stopped.status, 404)
+    const message = await stopped.json()
+    assert.deepEqual([message.id, message.error.code], [queue, -32000])
+  }
   assert.deepEqual(await live.call('show', { id: held.id }), { ...held, memos: {} })
   assert.deepEqual(
     (await events()).slice(cursor).map(({ type, task_id }: { type: string; task_id: number }) => [type, task_id]),
     [
-      ['task.created', late],
+      ['task.created', late[0]],
+      ['task.created', late[1]],
       ['task.created', available],
       ['task.claimed', available],
     ],
   )
+})
+
+test('disconnecting an MCP claim stops the wait without ending the session', { timeout: 10_000 }, async (t) => {
+  const { connect, server, ingest, events } = await hub(t)
+  const session = await connect(worker)
+  const cursor = (await events()).length
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const disconnected = new Promise<void>((resolve) => server.once('request', (_, res) => res.once('close', resolve)))
+  const abort = new AbortController()
+  const { queue, response } = await session.startClaim('work/abandoned', abort.signal)
+  const rejected = assert.rejects(response, { name: 'AbortError' })
+  abort.abort()
+  await rejected
+  await disconnected
+
+  const id = ingest(queue, 'manual')
+  t.mock.timers.tick(1_000)
+  assert.equal((await session.call('show', { id })).state, 'ready')
+  assert.deepEqual(
+    (await events()).slice(cursor).map(({ type }: { type: string }) => type),
+    ['task.created'],
+  )
+  assert.equal((await session.call('claim', { queue })).id, id)
 })
 
 test(
