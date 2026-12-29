@@ -3,8 +3,9 @@ import { spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { after, beforeEach, test } from 'node:test'
-import { openStore, type IngestInput, type Store, type StoreError } from '../src/store.ts'
+import { openStore, Store, type IngestInput, type StoreError } from '../src/store.ts'
 
 const dir = mkdtempSync(join(tmpdir(), 'pullcord-store-'))
 after(() => rmSync(dir, { recursive: true, force: true }))
@@ -115,6 +116,27 @@ test('a holder write succeeds until its lease ends and fails from that moment', 
     ['task.lease_expired'],
     'the later read recorded expiry exactly once',
   )
+})
+
+test('a holder cannot complete a task if its lease expires as the transaction starts', (t) => {
+  const id = store.ingest(incident('P1'), source).task.id
+  const { epoch } = store.claim({ id, leaseMs: 10_000 }, A)!
+  const before = store.tasks()
+  store.close()
+
+  const db = new DatabaseSync(path)
+  t.after(() => db.close())
+  const enteredAt = now + 9_999
+  let startedAt = now + 10_000
+  store = new Store(db, () => (db.isTransaction ? startedAt : enteredAt))
+  assert.equal(
+    code(() => store.complete(id, { ...A, epoch })),
+    'claim_lost',
+  )
+
+  startedAt = enteredAt
+  assert.deepEqual(store.tasks(), before)
+  assert.deepEqual(store.events({ after: before.cursor }), [])
 })
 
 test('an agent that stalled past its lease cannot settle a task another agent holds', () => {

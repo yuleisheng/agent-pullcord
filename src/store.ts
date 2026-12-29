@@ -468,9 +468,9 @@ export class Store {
   }
 
   #run<T>(fn: (now: number) => T, expireLeases = true): T {
-    const now = this.#clock()
     this.#db.exec('BEGIN IMMEDIATE')
     try {
+      const now = this.#clock()
       if (expireLeases) this.#expireLeases(now)
       const result = fn(now)
       this.#db.exec('COMMIT')
