@@ -147,6 +147,8 @@ Existing databases need no migration. The hub reads the stored text without rewr
 
 The CLI is `pullcord`. It reads `PULLCORD_URL` and `PULLCORD_KEY` from the environment. It keeps each claim's epoch in a private file scoped to the URL, key, and task, so commands after `claim` take just the task ID. `--json` prints machine-readable output and errors; `events --follow` emits one JSON event per line in that mode.
 
+Commands that perform a single task write (`claim`, holder commands, `log`, `memo` with a value, `unblock`, `requeue`, and `cancel`) accept `--request-id <id>`. The CLI generates a fresh ID if omitted. On `network_error`, it reports the ID in the retry instructions and as `request_id` in the JSON error. Retry only the same write as the same agent with that ID. Replaying a successful claim returns its original epoch and deadline without extending the lease. `run` does not accept this option or retry the external command.
+
 **Setup, for people:**
 - `pullcord init [--db <path>] [--keys <path>]`: initializes the database and prints a one-time admin key with all queues and actions. It will not replace an existing key file.
 - `pullcord serve [--listen <addr>] [--public-url <url>]`: runs the hub. `--db`, `--keys`, and `--sources` override the default paths. It reloads keys and sources only on restart.

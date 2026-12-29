@@ -3,7 +3,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
-import { createServer, type Server } from 'node:http'
+import { createServer, request, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -124,6 +124,8 @@ async function hub(t: TestContext) {
   return {
     ...cli(t, dir, url),
     dir,
+    url,
+    store,
     setTime: (time: number) => {
       now = time
     },
@@ -134,6 +136,80 @@ async function hub(t: TestContext) {
       ).task.id,
   }
 }
+
+async function loseReplies(
+  t: TestContext,
+  server: Awaited<ReturnType<typeof hub>>,
+  path: string,
+  ...losses: ('headers' | 'body')[]
+) {
+  const proxy = createServer((req, res) => {
+    const upstream = request(server.url + req.url, { method: req.method, headers: req.headers }, (reply) => {
+      const loss = req.url === path && reply.statusCode === 200 && losses.shift()
+      if (loss) {
+        reply.resume()
+        if (loss === 'headers') res.destroy()
+        else {
+          res.writeHead(200, { 'Content-Length': '100' })
+          res.write('{"id":', () => res.destroy())
+        }
+        return
+      }
+      res.writeHead(reply.statusCode!)
+      reply.pipe(res)
+    })
+    req.pipe(upstream)
+  })
+  return cli(t, server.dir, await listen(t, proxy))
+}
+
+test('a CLI claim retried after lost replies takes only the original task', { timeout: 10_000 }, async (t) => {
+  const server = await hub(t)
+  const queue = 'incidents/retry'
+  const older = server.seed(queue, 'older')
+  const newer = server.seed(queue, 'newer')
+  const command = await loseReplies(t, server, '/tasks/claim', 'headers', 'body')
+  const args = ['claim', queue, '--lease', '10s']
+  const lost = failure(await command.call(args), 'network_error')
+  assert.ok(lost.request_id)
+  assert.match(lost.message, /--request-id/)
+  assert.ok(lost.message.includes(lost.request_id))
+
+  server.setTime(clockStart + 1_000)
+  const retry = [...args, '--request-id', lost.request_id]
+  assert.equal(failure(await command.call(retry), 'network_error').request_id, lost.request_id)
+  const claimed = success(await command.call(retry))
+  assert.deepEqual(
+    [claimed.id, claimed.epoch, claimed.attempts, claimed.lease_expires_at],
+    [older, 1, 1, clockStart + 10_000],
+  )
+  assert.equal(server.store.task(newer).state, 'ready')
+  assert.deepEqual(
+    server.store.events({ after: 2 }).map(({ type, taskId, requestId }) => [type, taskId, requestId]),
+    [['task.claimed', older, lost.request_id]],
+  )
+
+  const finish = ['complete', String(older), 'resolved', '--request-id', 'finish']
+  const done = success(await command.call(finish))
+  assert.equal(done.state, 'completed')
+  assert.deepEqual(success(await command.call(finish)), done)
+})
+
+test('run does not repeat a command when its completion reply is lost', { timeout: 10_000 }, async (t) => {
+  const server = await hub(t)
+  const queue = 'incidents/effects'
+  const id = server.seed(queue, 'first')
+  const spare = server.seed(queue, 'second')
+  const command = await loseReplies(t, server, `/tasks/${id}/complete`, 'headers')
+  const child = ['--', process.execPath, '-e', `require('node:fs').appendFileSync('effects', 'x')`]
+  failure(await command.call(['run', queue, '--request-id', 'unsafe', ...child]), 'invalid_argument')
+  const lost = failure(await command.call(['run', queue, ...child]), 'network_error')
+  assert.equal(lost.request_id, undefined)
+  assert.doesNotMatch(lost.message, /--request-id|try again/i)
+  assert.equal(readFileSync(join(server.dir, 'effects'), 'utf8'), 'x')
+  assert.equal(server.store.task(id).state, 'completed')
+  assert.equal(server.store.task(spare).state, 'ready')
+})
 
 test(
   'a CLI claim races under the server fence and saves a private epoch for another invocation',
@@ -421,12 +497,15 @@ test(
     const queue = 'incidents/oversight'
     const id = String(server.seed(queue, 'admin'))
     const outside = String(server.seed('private/queue', 'outside'))
-    const logged = success(await server.call(['log', id, 'Investigating']))
+    const logged = success(await server.call(['log', id, 'Investigating', '--request-id', 'note']))
     assert.equal(logged.type, 'task.logged')
+    assert.equal(logged.request_id, 'note')
     assert.deepEqual(logged.data, { text: 'Investigating' })
+    failure(await server.call(['memo', id, 'approved', 'true', '--request-id', 'note']), 'request_id_reused')
     assert.deepEqual(success(await server.call(['memo', id, 'approved', 'false'])), { value: false })
     assert.deepEqual(success(await server.call(['memo', id, 'approved', 'true'])), { value: false })
     assert.deepEqual(success(await server.call(['memo', id, 'approved'])), { value: false })
+    failure(await server.call(['memo', id, 'approved', '--request-id', 'read']), 'invalid_argument')
     failure(await server.call(['memo', id, 'number', '{"nested":[1e400]}']), 'invalid_argument')
     failure(await server.call(['memo', id, 'number']), 'not_found')
     assert.deepEqual(success(await server.call(['memo', id, 'number', '42'])), { value: 42 })

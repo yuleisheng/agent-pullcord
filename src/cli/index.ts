@@ -31,7 +31,9 @@ Oversight:
   unblock <id> | requeue <id> | cancel <id> <reason>
   events [--after <cursor>] [--follow]
 
-Remote commands use PULLCORD_URL and PULLCORD_KEY.`
+Remote commands use PULLCORD_URL and PULLCORD_KEY.
+Single task writes accept --request-id <id>. Reuse it only to retry the same write.
+This excludes run, which can execute a command with external effects.`
 
 function options<T extends ParseArgsOptionsConfig>(args: string[], schema: T, min: number, max = min) {
   let parsed
@@ -176,6 +178,7 @@ async function dispatch(command: string, args: string[], json: boolean): Promise
   }
 
   const client = new Client()
+  const writeOptions = { 'request-id': { type: 'string' } } as const
   switch (command) {
     case 'tasks': {
       const { values } = options(args, { queue: { type: 'string' }, state: { type: 'string' } }, 0)
@@ -197,6 +200,7 @@ async function dispatch(command: string, args: string[], json: boolean): Promise
       } = options(
         args,
         {
+          ...writeOptions,
           label: { type: 'string', multiple: true },
           wait: { type: 'string' },
           lease: { type: 'string' },
@@ -206,6 +210,7 @@ async function dispatch(command: string, args: string[], json: boolean): Promise
       return client.claim(
         { queue, labels: labels(values.label) },
         {
+          request_id: values['request-id'],
           wait: seconds(values.wait, '--wait'),
           lease: seconds(values.lease, '--lease'),
         },
@@ -215,9 +220,12 @@ async function dispatch(command: string, args: string[], json: boolean): Promise
       const {
         positionals: [id],
         values,
-      } = options(args, { lease: { type: 'string' } }, 1)
+      } = options(args, { ...writeOptions, lease: { type: 'string' } }, 1)
       const lease = seconds(values.lease, '--lease')
-      return client.holder(command, client.savedClaim(integer(id, 1, 'task ID')), { lease })
+      return client.holder(command, client.savedClaim(integer(id, 1, 'task ID')), {
+        lease,
+        request_id: values['request-id'],
+      })
     }
     case 'complete':
     case 'fail':
@@ -230,6 +238,7 @@ async function dispatch(command: string, args: string[], json: boolean): Promise
       } = options(
         args,
         {
+          ...writeOptions,
           ...(command === 'fail' && { retry: { type: 'boolean' } }),
         },
         count,
@@ -244,7 +253,7 @@ async function dispatch(command: string, args: string[], json: boolean): Promise
             : command === 'block'
               ? { reason: text }
               : {}
-      return client.holder(command, claim, body)
+      return client.holder(command, claim, { ...body, request_id: values['request-id'] })
     }
     case 'run': {
       const separator = args.indexOf('--')
@@ -261,14 +270,19 @@ async function dispatch(command: string, args: string[], json: boolean): Promise
     case 'cancel': {
       const {
         positionals: [id, text],
-      } = options(args, {}, command === 'log' || command === 'cancel' ? 2 : 1)
+        values,
+      } = options(args, writeOptions, command === 'log' || command === 'cancel' ? 2 : 1)
       const body = command === 'log' ? { text } : command === 'cancel' ? { reason: text } : {}
-      return client.write(`tasks/${integer(id, 1, 'task ID')}/${command}`, body)
+      return client.write(`tasks/${integer(id, 1, 'task ID')}/${command}`, {
+        ...body,
+        request_id: values['request-id'],
+      })
     }
     case 'memo': {
       const {
         positionals: [id, key, text],
-      } = options(args, {}, 2, 3)
+        values,
+      } = options(args, writeOptions, 2, 3)
       const task = `tasks/${integer(id, 1, 'task ID')}`
       if (text !== undefined) {
         let value: unknown
@@ -281,8 +295,9 @@ async function dispatch(command: string, args: string[], json: boolean): Promise
           if (!(error instanceof SyntaxError)) throw error
           value = text
         }
-        return client.write(`${task}/memo`, { key, value })
+        return client.write(`${task}/memo`, { key, value, request_id: values['request-id'] })
       }
+      if (values['request-id'] !== undefined) invalid('Use --request-id only when writing a memo value.')
       const { memos } = await client.request<{ memos: Record<string, unknown> }>(task)
       if (!Object.hasOwn(memos, key)) throw new CliError('not_found', 'No memo with that key is set on this task.')
       return { value: memos[key] }
@@ -325,8 +340,18 @@ try {
   }
 } catch (error) {
   const code = error instanceof CliError || error instanceof StoreError ? error.code : 'internal_error'
-  const message = error instanceof Error ? error.message : 'The command could not finish.'
-  process.stderr.write(`${json ? JSON.stringify({ code, message }) : `${code}: ${message}`}\n`)
+  const request_id = error instanceof CliError && command !== 'run' ? error.requestId : undefined
+  let message = error instanceof Error ? error.message : 'The command could not finish.'
+  if (request_id) {
+    const option = /^\w[\w.:/-]*$/.test(request_id)
+      ? `--request-id ${request_id}`
+      : `the original --request-id value: ${JSON.stringify(request_id)}`
+    message += ` The write may have succeeded. Retry the same command with the same key and ${option}`
+  } else if (code === 'network_error') {
+    message +=
+      command === 'run' ? ' Check the task and any external effects before running the command again.' : ' Try again.'
+  }
+  process.stderr.write(`${json ? JSON.stringify({ code, message, request_id }) : `${code}: ${message}`}\n`)
   process.exitCode = 1
 } finally {
   if (emitWarning) process.emitWarning = emitWarning
