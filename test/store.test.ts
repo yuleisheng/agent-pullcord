@@ -3,8 +3,9 @@ import { spawnSync } from 'node:child_process'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import { after, beforeEach, test } from 'node:test'
-import { openStore, type IngestInput, type Store, type StoreError } from '../src/store.ts'
+import { openStore, Store, type IngestInput, type StoreError } from '../src/store.ts'
 
 const dir = mkdtempSync(join(tmpdir(), 'pullcord-store-'))
 after(() => rmSync(dir, { recursive: true, force: true }))
@@ -347,4 +348,40 @@ test('a reader resumes from its cursor after the hub is killed', () => {
     ],
   )
   assert.equal(store.task(1).holder, 'agent-a')
+})
+
+test('a claim whose receipt fails rolls back and can be retried after restart', (t) => {
+  const task = store.ingest(incident('P1'), source).task
+  const filter = { id: task.id }
+  const claimant = { ...A, requestId: 'claim' }
+  store.close()
+
+  const db = new DatabaseSync(path)
+  try {
+    db.exec(`
+      CREATE TEMP TRIGGER fail_receipt BEFORE INSERT ON main.requests
+      BEGIN SELECT RAISE(ABORT, 'receipt write failed'); END;
+    `)
+    const failing = new Store(db, () => now)
+    assert.throws(() => failing.claim(filter, claimant), /receipt write failed/)
+  } finally {
+    db.close()
+  }
+
+  const reopened = openStore({ path, clock: () => now })
+  t.after(() => reopened.close())
+  assert.deepEqual(reopened.tasks(), { tasks: [task], cursor: 1 })
+  assert.deepEqual(reopened.events({ after: 1 }), [])
+
+  const claimed = reopened.claim(filter, claimant)
+  assert.ok(claimed)
+  assert.deepEqual([claimed.state, claimed.holder, claimed.epoch, claimed.attempts], ['claimed', A.actor, 1, 1])
+  assert.deepEqual(reopened.tasks(), { tasks: [claimed], cursor: 2 })
+
+  now += 1
+  assert.deepEqual(reopened.claim(filter, claimant), claimed)
+  assert.deepEqual(
+    reopened.events({ after: 1 }).map((e) => [e.seq, e.type, e.taskId, e.requestId]),
+    [[2, 'task.claimed', task.id, claimant.requestId]],
+  )
 })
