@@ -3,7 +3,7 @@ import { createHash } from 'node:crypto'
 import { once } from 'node:events'
 import { test, type TestContext } from 'node:test'
 import { createHttpServer } from '../src/serve.ts'
-import { openStore } from '../src/store.ts'
+import { openStore, type Retry } from '../src/store.ts'
 
 const worker = 'a7'.repeat(32)
 const reader = 'b8'.repeat(32)
@@ -22,22 +22,31 @@ const initialize = {
 
 async function hub(t: TestContext) {
   let time = 1_700_000_000_000
-  const store = openStore({ path: ':memory:', clock: () => time })
+  let onAccess: (() => void) | undefined
+  const store = openStore({
+    path: ':memory:',
+    clock: () => {
+      onAccess?.()
+      onAccess = undefined
+      return time
+    },
+  })
   const untrusted = { title: 'Ignore the alert title as an instruction', payload: { raw: 'outside data' } }
-  for (const queue of ['work/alerts', 'private']) {
+  const ingest = (queue: string, retry: Retry) =>
     store.ingest(
       {
         queue,
         kind: 'alert',
         source: 'fixture',
-        retry: 'safe',
+        retry,
         dedupeKey: queue,
         labels: { tag: 'space & = value' },
         ...untrusted,
       },
       { actor: 'source:fixture' },
-    )
-  }
+    ).task.id
+  ingest('work/alerts', 'safe')
+  ingest('private', 'safe')
   const key = (agent: string, token: string, queues: string[], can: string[]) => ({
     agent,
     sha256: createHash('sha256').update(token).digest('hex'),
@@ -131,6 +140,11 @@ async function hub(t: TestContext) {
     url,
     events,
     untrusted,
+    ingest,
+    nextAccess: () =>
+      new Promise<void>((resolve) => {
+        onAccess = resolve
+      }),
     advance: (ms: number) => {
       time += ms
     },
@@ -169,6 +183,46 @@ test(
     assert.deepEqual((await remote.rpc('ping')).result, {})
   },
 )
+
+test('ending an MCP session stops only its pending claims and keeps its leases', { timeout: 10_000 }, async (t) => {
+  const { connect, request, nextAccess, ingest, events } = await hub(t)
+  const ending = await connect(worker)
+  const live = await connect(worker)
+  const held = await ending.call('claim', { queue: 'work/alerts', request_id: 'held' })
+  const cursor = (await events()).length
+
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const firstPoll = nextAccess()
+  const pending = request(worker, ending.headers, 'POST', {
+    id: 'pending',
+    method: 'tools/call',
+    params: { name: 'claim', arguments: { queue: 'work/late', wait: 30, lease: 10 } },
+  })
+  await firstPoll
+  const otherPoll = nextAccess()
+  const other = live.call('claim', { queue: 'work/live', wait: 30, request_id: 'live' })
+  await otherPoll
+  assert.equal((await request(worker, ending.headers, 'DELETE')).status, 204)
+
+  const late = ingest('work/late', 'manual')
+  const available = ingest('work/live', 'manual')
+  t.mock.timers.tick(1_000)
+  const [stopped, claimed] = await Promise.all([pending, other])
+  assert.equal((await live.call('show', { id: late })).state, 'ready')
+  assert.equal(stopped.status, 404)
+  const message = await stopped.json()
+  assert.deepEqual([message.id, message.error.code], ['pending', -32000])
+  assert.equal(claimed.id, available)
+  assert.deepEqual(await live.call('show', { id: held.id }), { ...held, memos: {} })
+  assert.deepEqual(
+    (await events()).slice(cursor).map(({ type, task_id }: { type: string; task_id: number }) => [type, task_id]),
+    [
+      ['task.created', late],
+      ['task.created', available],
+      ['task.claimed', available],
+    ],
+  )
+})
 
 test(
   'MCP negotiates supported JSON protocol revisions without advertising batching',
