@@ -187,7 +187,7 @@ test('HTTP lists skip payloads outside the granted queues before decoding', { ti
     keys,
     JSON.stringify([
       credential('overlap', reader, ['incidents/checkout/', 'incidents/'], ['read', 'events']),
-      credential('mixed', mixed, ['ops\0🔥/', 'incidents/search'], ['read']),
+      credential('mixed', mixed, ['ops\0🔥/', 'incidents/search', 'bad\uD800'], ['read']),
       credential('exact', exact, ['incidents/checkout'], ['read']),
       credential('empty', blind, [], ['read', 'events']),
     ]),
