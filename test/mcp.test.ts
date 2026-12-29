@@ -399,10 +399,20 @@ test(
     assert.deepEqual((await events()).at(-1), watchNote)
     await a.call('claim', { queue: 'work/', wait: 31 }, 'invalid_argument')
     await a.call('claim', { queue: 'private' }, 'forbidden')
-    await a.call('memo', { id: 1, key: 'decision' }, 'not_found')
-    assert.deepEqual(await a.call('memo', { id: 1, key: 'decision', value: null }), { value: null })
-    assert.deepEqual(await a.call('memo', { id: 1, key: 'decision', value: true }), { value: null })
-    assert.deepEqual(await b.call('memo', { id: 1, key: 'decision' }), { value: null })
+
+    const before = await events()
+    for (const key of ['k\uD800', 'k\uDC00']) {
+      await a.call('memo', { id: 1, key, value: true }, 'invalid_argument')
+      await a.call('memo', { id: 1, key }, 'invalid_argument')
+    }
+    await a.call('memo', { id: 999, key: 'k\uD800' }, 'invalid_argument')
+    assert.deepEqual(await events(), before)
+
+    const memo = { id: 1, key: 'decision🔥' }
+    await a.call('memo', memo, 'not_found')
+    assert.deepEqual(await a.call('memo', { ...memo, value: null }), { value: null })
+    assert.deepEqual(await a.call('memo', { ...memo, value: true }), { value: null })
+    assert.deepEqual(await b.call('memo', memo), { value: null })
   },
 )
 
