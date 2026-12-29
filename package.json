@@ -23,6 +23,7 @@
     "format": "prettier --write src test .github/workflows eslint.config.js package.json \"tsconfig*.json\" .prettierrc.json",
     "format:check": "prettier --check src test .github/workflows eslint.config.js package.json \"tsconfig*.json\" .prettierrc.json",
     "lint": "eslint src test --max-warnings 0",
+    "prebuild": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
     "prepack": "npm run build",
     "serve": "node src/serve.ts",
     "test": "node --test --disable-warning=ExperimentalWarning \"test/**/*.test.ts\"",

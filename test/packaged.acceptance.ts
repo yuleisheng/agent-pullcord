@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawn } from 'node:child_process'
 import { createHash, createHmac } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -57,12 +57,16 @@ interface WireEvent {
 }
 
 before(() => {
+  mkdirSync('dist', { recursive: true })
+  const staleFile = `${mkdtempSync('dist/obsolete-')}/old-client.js`
+  writeFileSync(staleFile, 'export {}')
   const pack = JSON.parse(
     execFileSync('npm', ['pack', '--json', '--pack-destination', root], { encoding: 'utf8', timeout: 60_000 }),
   )
   assert.equal(pack.length, 1)
   const files = pack[0].files.map(({ path }: { path: string }) => path) as string[]
   assert.ok(files.includes('dist/cli/index.js'))
+  assert.ok(!files.includes(staleFile), `npm pack included stale build output: ${staleFile}`)
   assert.ok(
     files.every((path) => /^dist\/.+\.js$/.test(path) || ['package.json', 'README.md', 'LICENSE'].includes(path)),
   )
