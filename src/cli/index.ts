@@ -307,6 +307,15 @@ const front = delimiter < 0 ? argv : argv.slice(0, delimiter)
 const json = front.includes('--json')
 const [command, ...args] = front.filter((arg) => arg !== '--json')
 
+const emitWarning = json && (command === 'init' || command === 'serve') ? process.emitWarning : undefined
+if (emitWarning) {
+  const sqliteWarning = 'SQLite is an experimental feature and might change at any time'
+  process.emitWarning = (...args) => {
+    if (args[0] === sqliteWarning && args[1] === 'ExperimentalWarning') return
+    Reflect.apply(emitWarning, process, args)
+  }
+}
+
 try {
   if (!command || front.includes('--help') || front.includes('-h')) {
     process.stdout.write(`${usage}\n`)
@@ -319,4 +328,6 @@ try {
   const message = error instanceof Error ? error.message : 'The command could not finish.'
   process.stderr.write(`${json ? JSON.stringify({ code, message }) : `${code}: ${message}`}\n`)
   process.exitCode = 1
+} finally {
+  if (emitWarning) process.emitWarning = emitWarning
 }
