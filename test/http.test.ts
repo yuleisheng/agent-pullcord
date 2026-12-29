@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { spawn, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { createHash, createHmac } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
@@ -13,6 +13,7 @@ import { createHttpServer } from '../src/serve.ts'
 import { openStore, type Retry } from '../src/store.ts'
 
 const dir = mkdtempSync(join(tmpdir(), 'pullcord-http-'))
+const emptySources = join(dir, 'empty-sources.json')
 const cli = fileURLToPath(new URL('../src/cli/index.ts', import.meta.url))
 const serve = ['--disable-warning=ExperimentalWarning', cli, 'serve']
 const reader = 'a1'.repeat(32)
@@ -24,6 +25,7 @@ const unknownKey = 'c3'.repeat(32)
 const now = 1_234_000
 const source = { actor: 'source:fixture' }
 
+writeFileSync(emptySources, '[]')
 after(() => rmSync(dir, { recursive: true, force: true }))
 
 function digest(key: string): string {
@@ -62,8 +64,8 @@ function fixture(name: string) {
   return { db, keys, credentials, checkout, search, sibling, nested, payload }
 }
 
-function args(db: string, keys: string): string[] {
-  return ['--db', db, '--keys', keys, '--listen', '127.0.0.1:0']
+function args(db: string, keys: string, sources = emptySources): string[] {
+  return ['--db', db, '--keys', keys, '--sources', sources, '--listen', '127.0.0.1:0']
 }
 
 function client(origin: string) {
@@ -87,8 +89,7 @@ function client(origin: string) {
 
 async function start(db: string, keys: string, clock?: number, sources?: string) {
   const flags = clock === undefined ? [] : ['--import', `data:text/javascript,Date.now=()=>${clock}`]
-  const sourceFlags = sources === undefined ? [] : ['--sources', sources]
-  const child = spawn(process.execPath, [...flags, ...serve, ...args(db, keys), ...sourceFlags], {
+  const child = spawn(process.execPath, [...flags, ...serve, ...args(db, keys, sources)], {
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   const done = once(child, 'close')
@@ -317,7 +318,8 @@ test(
 test('npm run serve answers HTTP requests on its reported loopback URL', { timeout: 10_000 }, async (t) => {
   const { db, keys, checkout } = fixture('npm-serve')
   const group = process.platform !== 'win32'
-  const child = spawn('npm', ['run', '--silent', 'serve', '--', '--json', ...args(db, keys)], {
+  const [command, ...prefix] = process.env.npm_execpath ? [process.execPath, process.env.npm_execpath] : ['npm']
+  const child = spawn(command, [...prefix, 'run', '--silent', 'serve', '--', '--json', ...args(db, keys)], {
     cwd: new URL('..', import.meta.url),
     detached: group,
     stdio: ['ignore', 'pipe', 'inherit'],
@@ -326,7 +328,7 @@ test('npm run serve answers HTTP requests on its reported loopback URL', { timeo
   t.after(async () => {
     if (child.pid && child.exitCode === null && child.signalCode === null) {
       if (group) process.kill(-child.pid, 'SIGTERM')
-      else child.kill()
+      else execFileSync('taskkill', ['/pid', String(child.pid), '/t', '/f'])
     }
     await done
   })
