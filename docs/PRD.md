@@ -180,7 +180,7 @@ The hub serves MCP itself at `/mcp`, over streamable HTTP, authenticated with th
 - **Transport** supports MCP revisions `2025-11-25` and `2025-06-18`, with JSON responses and the `MCP-Session-Id` header. There is no standalone SSE stream. If `Origin` is present, it must match the hub's bound origin or the origin set by `serve --public-url`; an untrusted origin returns `403`. `serve --json` still reports the bound URL.
 - **`run` is CLI only.**
 
-**Errors** are JSON with a stable `code`, for example `claim_lost`, `task_claimed`, `nothing_ready`, `unauthorized`, `forbidden`, `invalid_transition`, `not_found`, `invalid_argument`, `request_id_reused`, or `store_locked` (another process owns the database). A missing or invalid agent key returns `401 unauthorized`; insufficient action or explicit queue scope returns `403 forbidden`. An unexpected server error returns `500 internal_error` with a generic message and no underlying exception details. Each error says what the caller can do next. `max_attempts` is 1 to 100.
+**Errors** are JSON with a stable `code`, for example `claim_lost`, `task_claimed`, `nothing_ready`, `unauthorized`, `forbidden`, `invalid_transition`, `not_found`, `invalid_argument`, `request_id_reused`, or `store_locked` (another process owns the database). A missing or invalid agent key returns `401 unauthorized`; insufficient action or explicit queue scope returns `403 forbidden`. An unexpected server error returns `500 internal_error` with a generic message and no underlying exception details. `serve` writes the cause to stderr without secrets, request data, or stored content. Each error says what the caller can do next. `max_attempts` is 1 to 100.
 
 ### v1 sources
 

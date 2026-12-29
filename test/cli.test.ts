@@ -1,12 +1,13 @@
 import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, createHmac } from 'node:crypto'
 import { once } from 'node:events'
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, request, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
+import { DatabaseSync } from 'node:sqlite'
 import { test, type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { createHttpServer } from '../src/serve.ts'
@@ -844,3 +845,70 @@ test(
     assert.equal(statSync(file).mode & 0o777, 0o600)
   },
 )
+
+test('serve logs why requests failed without secrets, request data or stored data', { timeout: 15_000 }, async (t) => {
+  const dir = directory(t)
+  const setup = cli(t, dir)
+  const { admin_key: key } = success(await setup.call(['init']))
+  const { secret } = success(await setup.call(['sources', 'add', 'generic', '--queue', 'work']))
+  const path = join(dir, 'pullcord.db')
+  const store = openStore({ path })
+  store.ingest(
+    { queue: 'work', kind: 'event', source: 'fake', dedupeKey: 'one', title: 'Outside text' },
+    { actor: 'source:fake' },
+  )
+  store.close()
+  const db = new DatabaseSync(path)
+  db.exec(`
+    UPDATE tasks SET labels = 'null', payload = 'do-not-log';
+    CREATE TRIGGER full BEFORE INSERT ON events
+    BEGIN SELECT RAISE(ROLLBACK, 'database or disk is full'); END;
+  `)
+  db.close()
+
+  const server = setup.start(['serve', '--listen', '127.0.0.1:0'])
+  const { url } = JSON.parse(await matchingLine(server.child.stdout!, (line) => line.startsWith('{')))
+  const read = (path: string, signal?: AbortSignal) =>
+    fetch(url + path, { headers: { Authorization: `Bearer ${key}` }, signal })
+  const body = JSON.stringify({ timestamp: Date.now(), dedupe_key: 'do-not-log', title: 'do-not-log' })
+  const signature = `sha256=${createHmac('sha256', secret).update(body).digest('hex')}`
+  const failing = [
+    () => fetch(`${url}/ingest/generic`, { method: 'POST', headers: { 'X-Pullcord-Signature': signature }, body }),
+    () => read('/tasks?label=do-not-log%3Dyes'),
+    () => read('/tasks/1'),
+  ]
+  const abort = new AbortController()
+  const dropped = assert.rejects(read('/events?after=1&wait=30', abort.signal), { name: 'AbortError' })
+  const logged = matchingLine(server.child.stderr!, (line) => line.includes('SyntaxError'))
+  assert.equal((await read('/tasks/2')).status, 404)
+  for (const send of failing) {
+    const response = await send()
+    assert.equal(response.status, 500)
+    assert.deepEqual(await response.json(), {
+      code: 'internal_error',
+      message: 'The hub could not handle the request. Try again or contact its operator.',
+    })
+    abort.abort()
+  }
+  await dropped
+  await logged
+  server.child.stderr!.destroy()
+  for (const send of failing) assert.equal((await send()).status, 500)
+  server.child.kill('SIGTERM')
+
+  const { stderr } = await server.done
+  assert.deepEqual(
+    stderr
+      .trim()
+      .split('\n')
+      .map((line) => JSON.parse(line))
+      .map(({ code, message }) => [code, message.split('\n')[0]]),
+    [
+      ['internal_error', 'Error: database or disk is full'],
+      ['internal_error', 'TypeError: (message withheld)'],
+      ['internal_error', 'SyntaxError: (message withheld)'],
+    ],
+  )
+  assert.match(stderr, /TypeError: \(message withheld\)\\n +at \S+store\.ts:/)
+  for (const hidden of ['do-not-log', secret, key]) assert.ok(!stderr.includes(hidden))
+})
