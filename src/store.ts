@@ -1,4 +1,4 @@
-import { DatabaseSync } from 'node:sqlite'
+import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
 import { DEFAULT_LEASE_MS, MAX_LEASE_MS, MIN_LEASE_MS, StoreError } from './store-contract.ts'
 
 export { DEFAULT_LEASE_MS, MAX_LEASE_MS, MIN_LEASE_MS, StoreError, type ErrorCode } from './store-contract.ts'
@@ -186,6 +186,7 @@ export function openStore(options: { path: string; clock?: () => number }): Stor
     db.exec('BEGIN EXCLUSIVE')
     db.exec(SCHEMA)
     db.exec('COMMIT')
+    return new Store(db, options.clock ?? Date.now)
   } catch (error) {
     db.close()
     if (error instanceof Error && /locked|busy/i.test(error.message)) {
@@ -196,16 +197,22 @@ export function openStore(options: { path: string; clock?: () => number }): Stor
     }
     throw error
   }
-  return new Store(db, options.clock ?? Date.now)
 }
 
 export class Store {
   #db: DatabaseSync
   #clock: () => number
+  #truncatesNul: boolean
+  #selectTasks: string
 
   constructor(db: DatabaseSync, clock: () => number) {
     this.#db = db
     this.#clock = clock
+    // Older node:sqlite reads TEXT up to the first NUL: https://github.com/nodejs/node/blob/v22.18.0/src/node_sqlite.cc#L91-L104
+    this.#truncatesNul = db.prepare('SELECT char(0) AS nul').get()?.nul !== '\0'
+    this.#selectTasks = `SELECT id, labels, payload, retry, max_attempts, attempts, state, epoch, lease_expires_at,
+      ready_at, created_at, updated_at, ${this.#textColumns('queue', 'kind', 'source', 'dedupe_key', 'correlation_key')},
+      ${this.#textColumns('title', 'severity', 'source_url', 'adapter', 'holder', 'result', 'reason')} FROM tasks`
   }
 
   close(): void {
@@ -214,10 +221,12 @@ export class Store {
 
   /** Creates a ready task, or returns the existing one for the same (source, dedupe key). */
   ingest(input: IngestInput, who: { actor: string }): { task: Task; created: boolean } {
-    need(isName(input.queue) && !input.queue.endsWith('/'), 'queue must be a non-empty name that does not end with "/"')
-    for (const field of ['kind', 'source', 'dedupeKey'] as const)
-      need(isName(input[field]), `${field} must be a non-empty string`)
-    need(typeof input.title === 'string', 'title must be a string')
+    for (const field of ['queue', 'kind', 'source', 'dedupeKey'] as const) checkName(input[field], field)
+    need(!input.queue.endsWith('/'), 'queue must not end with "/"')
+    checkText(input.title, 'title')
+    for (const field of ['correlationKey', 'severity', 'sourceUrl', 'adapter'] as const) {
+      if (input[field] !== undefined) checkText(input[field], field)
+    }
     const retry = input.retry ?? 'manual'
     need(retry === 'safe' || retry === 'manual', 'retry must be "safe" or "manual"')
     const maxAttempts = input.maxAttempts ?? DEFAULT_MAX_ATTEMPTS
@@ -227,11 +236,11 @@ export class Store {
     )
     const labels = input.labels ?? {}
     need(isLabels(labels), 'labels must map strings to strings')
-    checkActor(who)
+    checkWriter(who)
 
     return this.#run((now) => {
       const existing = this.#get(
-        'SELECT * FROM tasks WHERE source = ? AND dedupe_key = ?',
+        `${this.#selectTasks} WHERE source = ? AND dedupe_key = ?`,
         input.source,
         input.dedupeKey,
       )
@@ -283,7 +292,7 @@ export class Store {
     const leaseMs = checkLease(filter.leaseMs)
     const { id, queue, labels } = filter
     if (id === undefined) {
-      need(isName(queue), 'queue must be a non-empty string')
+      checkName(queue, 'queue')
       need(labels === undefined || isLabels(labels), 'labels must map strings to strings')
     } else {
       need(
@@ -296,7 +305,7 @@ export class Store {
       const row =
         id === undefined
           ? this.#rows('ready', queue, 'ready_at, id').find((candidate) => hasLabels(candidate, labels))
-          : this.#get("SELECT * FROM tasks WHERE id = ? AND state = 'ready'", id)
+          : this.#get(`${this.#selectTasks} WHERE id = ? AND state = 'ready'`, id)
       if (!row) return null
       return toTask(
         this.#move(row, 'task.claimed', 'claimed', who, now, {
@@ -319,7 +328,7 @@ export class Store {
   }
 
   complete(id: number, who: Holder & { result?: string }): Task {
-    need(who.result === undefined || typeof who.result === 'string', 'result must be a string')
+    if (who.result !== undefined) checkText(who.result, 'result')
     return this.#writeHolder('complete', id, { result: who.result ?? null }, who, (row, now) => {
       return toTask(
         this.#moveAndClearClaim(row, 'task.completed', 'completed', who, now, { result: who.result ?? null }),
@@ -329,7 +338,7 @@ export class Store {
 
   /** Ends the claim as a failure. With `retry`, the task is ready again while it has attempts left. */
   fail(id: number, who: Holder & { reason: string; retry?: boolean }): Task {
-    need(isName(who.reason), 'reason must be a non-empty string')
+    checkName(who.reason, 'reason')
     return this.#writeHolder('fail', id, { reason: who.reason, retry: who.retry === true }, who, (row, now) => {
       const to = who.retry === true && row.attempts < row.max_attempts ? 'ready' : 'failed'
       return toTask(this.#moveAndClearClaim(row, 'task.failed', to, who, now, { reason: who.reason }))
@@ -345,7 +354,7 @@ export class Store {
 
   /** Holds the task for a person, ending the claim. The attempt is given back. */
   block(id: number, who: Holder & { reason: string }): Task {
-    need(isName(who.reason), 'reason must be a non-empty string')
+    checkName(who.reason, 'reason')
     return this.#writeHolder('block', id, { reason: who.reason }, who, (row, now) => {
       return toTask(
         this.#moveAndClearClaim(row, 'task.blocked', 'blocked', who, now, {
@@ -367,7 +376,7 @@ export class Store {
   }
 
   cancel(id: number, who: Writer & { reason: string }): Task {
-    need(isName(who.reason), 'reason must be a non-empty string')
+    checkName(who.reason, 'reason')
     return this.#write('cancel', id, { reason: who.reason }, who, (now) => {
       const row = this.#row(id)
       if (TERMINAL.has(row.state)) {
@@ -381,9 +390,11 @@ export class Store {
   }
 
   cancelFromSource(source: string, dedupeKey: string, who: Writer & { reason: string }): void {
-    need(isName(who.reason), 'reason must be a non-empty string')
+    checkName(source, 'source')
+    checkName(dedupeKey, 'dedupeKey')
+    checkName(who.reason, 'reason')
     this.#write('source.cancel', null, { source, dedupeKey, reason: who.reason }, who, (now) => {
-      const row = this.#get('SELECT * FROM tasks WHERE source = ? AND dedupe_key = ?', source, dedupeKey)
+      const row = this.#get(`${this.#selectTasks} WHERE source = ? AND dedupe_key = ?`, source, dedupeKey)
       return row && !TERMINAL.has(row.state) ? this.#cancel(row, who, now) : null
     })
   }
@@ -399,7 +410,7 @@ export class Store {
 
   /** Stores `value` under `key` on the task unless the key has one. Returns the stored value. */
   memo(id: number, key: string, value: unknown, who: Writer): unknown {
-    need(isName(key), 'key must be a non-empty string')
+    checkName(key, 'key')
     const encoded = JSON.stringify(value, (_key, item: unknown) => {
       need(typeof item !== 'number' || Number.isFinite(item), 'value must contain only finite JSON numbers')
       return item && typeof item === 'object' && !Array.isArray(item) ? sortedEntries(item) : item
@@ -427,10 +438,10 @@ export class Store {
   task(id: number): Task & { memos: Record<string, unknown> } {
     return this.#run(() => {
       const row = this.#row(id)
-      const memos = this.#db.prepare('SELECT key, value FROM memos WHERE task_id = ? ORDER BY key').all(id) as {
-        key: string
-        value: string
-      }[]
+      const memos = this.#all<{ key: string; value: string }>(
+        `SELECT ${this.#textColumns('key')}, value FROM memos WHERE task_id = ? ORDER BY memos.key`,
+        id,
+      )
       return {
         ...toTask(row),
         memos: Object.fromEntries(memos.map(({ key, value }) => [key, JSON.parse(value) as unknown])),
@@ -443,6 +454,7 @@ export class Store {
    * `cursor` to follow every change from here on.
    */
   tasks(filter: { queue?: string; state?: TaskState; labels?: Labels } = {}): { tasks: Task[]; cursor: number } {
+    if (filter.queue !== undefined) checkText(filter.queue, 'queue')
     return this.#run(() => {
       const rows = this.#rows(filter.state, filter.queue).filter((row) => hasLabels(row, filter.labels))
       return { tasks: rows.map(toTask), cursor: this.#cursor() }
@@ -459,10 +471,11 @@ export class Store {
       'limit must be an integer from 1 to 1000',
     )
     return this.#run(() =>
-      (
-        this.#db
-          .prepare('SELECT * FROM events WHERE seq > ? ORDER BY seq LIMIT ?')
-          .all(after, limit ?? -1) as unknown as EventRow[]
+      this.#all<EventRow>(
+        `SELECT seq, task_id, type, ${this.#textColumns('actor', 'request_id')}, from_state, to_state, data, at
+         FROM events WHERE seq > ? ORDER BY seq LIMIT ?`,
+        after,
+        limit ?? -1,
       ).map(toEvent),
     )
   }
@@ -499,8 +512,7 @@ export class Store {
     fn: (now: number) => T,
     expireLeases = true,
   ): T {
-    checkActor(who)
-    need(who.requestId === undefined || isName(who.requestId), 'requestId must be a non-empty string')
+    checkWriter(who)
     const write = JSON.stringify({ op, taskId, ...args })
     return this.#run((now) => {
       if (who.requestId !== undefined) {
@@ -529,7 +541,7 @@ export class Store {
   }
 
   #expireLeases(now: number): void {
-    const expired = this.#all("SELECT * FROM tasks WHERE state = 'claimed' AND lease_expires_at <= ? ORDER BY id", now)
+    const expired = this.#all(`${this.#selectTasks} WHERE state = 'claimed' AND lease_expires_at <= ? ORDER BY id`, now)
     for (const row of expired) {
       const to: TaskState =
         row.retry === 'manual' ? 'interrupted' : row.attempts >= row.max_attempts ? 'failed' : 'ready'
@@ -657,18 +669,18 @@ export class Store {
       params.push(state)
     }
     if (queue !== undefined) {
-      where.push(queue.endsWith('/') ? 'substr(queue, 1, length(?)) = ?' : 'queue = ?')
-      params.push(...(queue.endsWith('/') ? [queue, queue] : [queue]))
+      where.push(queue.endsWith('/') ? 'instr(queue, ?) = 1' : 'queue = ?')
+      params.push(queue)
     }
     return this.#all(
-      `SELECT * FROM tasks ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY ${order}`,
+      `${this.#selectTasks} ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY ${order}`,
       ...params,
     )
   }
 
   #row(id: number): Row {
     need(Number.isInteger(id), 'id must be an integer')
-    const row = this.#get('SELECT * FROM tasks WHERE id = ?', id)
+    const row = this.#get(`${this.#selectTasks} WHERE id = ?`, id)
     if (!row) throw new StoreError('not_found', `No task ${id}.`)
     return row
   }
@@ -677,12 +689,28 @@ export class Store {
     return (this.#db.prepare('SELECT coalesce(max(seq), 0) AS seq FROM events').get() as { seq: number }).seq
   }
 
-  #get(sql: string, ...params: (string | number)[]): Row | undefined {
-    return this.#db.prepare(sql).get(...params) as Row | undefined
+  #textColumns(...names: string[]): string {
+    if (!this.#truncatesNul) return names.join(', ')
+    return names.map((name) => `iif(instr(${name}, char(0)), CAST(${name} AS BLOB), ${name}) AS ${name}`).join(', ')
   }
 
-  #all(sql: string, ...params: (string | number)[]): Row[] {
-    return this.#db.prepare(sql).all(...params) as unknown as Row[]
+  #get(sql: string, ...params: (string | number)[]): Row | undefined {
+    const row = this.#db.prepare(sql).get(...params)
+    if (row && this.#truncatesNul) decodeText(row)
+    return row as Row | undefined
+  }
+
+  #all<T = Row>(sql: string, ...params: (string | number)[]): T[] {
+    const rows = this.#db.prepare(sql).all(...params)
+    if (this.#truncatesNul) rows.forEach(decodeText)
+    return rows as T[]
+  }
+}
+
+function decodeText(row: Record<string, SQLOutputValue>): void {
+  for (const name in row) {
+    const value = row[name]
+    if (value instanceof Uint8Array) row[name] = Buffer.from(value).toString()
   }
 }
 
@@ -763,12 +791,18 @@ function checkLease(leaseMs: number | undefined): number {
   return lease
 }
 
-function checkActor(who: { actor: string }): void {
-  need(isName(who.actor), 'actor must be a non-empty string')
+function checkWriter(who: Writer): void {
+  checkName(who.actor, 'actor')
+  if (who.requestId !== undefined) checkName(who.requestId, 'requestId')
 }
 
-function isName(value: unknown): value is string {
-  return typeof value === 'string' && value.trim().length > 0
+function checkName(value: unknown, field: string): void {
+  checkText(value, field)
+  need(value.trim().length > 0, `${field} must be a non-empty string`)
+}
+
+function checkText(value: unknown, field: string): asserts value is string {
+  need(typeof value === 'string' && !/\p{Surrogate}/u.test(value), `${field} must be a well-formed Unicode string`)
 }
 
 function isLabels(value: unknown): value is Labels {
