@@ -441,7 +441,8 @@ export function createApi(
         requireAction(agent, 'read')
         const filter = listFilter(searchParams)
         if (filter.queue !== undefined) requireQueue(agent, filter.queue)
-        const { tasks, cursor } = store.tasks(filter)
+        const grants = agent.queues.includes('*') ? undefined : agent.queues
+        const { tasks, cursor } = store.tasks({ ...filter, queue: filter.queue ?? grants })
         const visible = tasks.filter(({ queue }) => covers(agent, queue)).map(taskJson)
         return json(canWatch(agent) ? { tasks: visible, cursor } : { tasks: visible })
       }

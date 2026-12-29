@@ -6,6 +6,7 @@ import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { createInterface } from 'node:readline'
+import { DatabaseSync } from 'node:sqlite'
 import { after, test, type TestContext } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { createHttpServer } from '../src/serve.ts'
@@ -175,6 +176,38 @@ test(
     await error(await server.get('/tasks?label=payments', reader), 400, 'invalid_argument')
   },
 )
+
+test('HTTP lists skip payloads outside the granted queues before decoding', { timeout: 10_000 }, async (t) => {
+  const { db, keys, checkout, search, sibling, nested } = fixture('list-scopes')
+  const seed = openStore({ path: db, clock: () => now })
+  const ops = ingestTask(seed, 'ops\0🔥/db', 'database')
+  seed.close()
+  const mixed = '12'.repeat(32)
+  writeFileSync(
+    keys,
+    JSON.stringify([
+      credential('overlap', reader, ['incidents/checkout/', 'incidents/'], ['read', 'events']),
+      credential('mixed', mixed, ['ops\0🔥/', 'incidents/search'], ['read']),
+      credential('exact', exact, ['incidents/checkout'], ['read']),
+      credential('empty', blind, [], ['read', 'events']),
+    ]),
+  )
+  const sqlite = new DatabaseSync(db)
+  sqlite.prepare("UPDATE tasks SET payload = 'invalid JSON' WHERE id = ?").run(sibling)
+  sqlite.close()
+  const server = await start(db, keys)
+  t.after(() => server.stop())
+
+  const ids = async (path: string, key: string) =>
+    (await ok(await server.get(path, key))).tasks.map(({ id }: { id: number }) => id)
+  assert.deepEqual(await ids('/tasks', reader), [checkout, search, nested])
+  assert.deepEqual(await ids('/tasks?state=ready&label=signal%3Dx%3Dy', reader), [checkout])
+  assert.deepEqual(await ids('/tasks?queue=incidents%2Fcheckout%2F', reader), [nested])
+  assert.deepEqual(await ids('/tasks', mixed), [search, ops])
+  assert.deepEqual(await ids('/tasks', exact), [checkout])
+  assert.deepEqual(await ok(await server.get('/tasks', blind)), { tasks: [] })
+  await error(await server.get('/tasks?queue=incidents%2Fcheckout', blind), 403, 'forbidden')
+})
 
 test('an HTTP read at the lease deadline returns post-expiry tasks and cursor', { timeout: 10_000 }, async (t) => {
   const db = join(dir, 'expiry.db')
