@@ -141,9 +141,11 @@ Agent endpoints take `Authorization: Bearer <key>`. Task JSON uses snake_case fi
 
 ### CLI
 
-The CLI is `pullcord`. It reads `PULLCORD_URL` and `PULLCORD_KEY` from the environment. It keeps each claim's epoch in a private file scoped to the URL, key, and task, so commands after `claim` take just the task ID. `--json` prints machine-readable output and errors; `events --follow` emits one JSON event per line in that mode.
+The CLI is `pullcord`. It reads `PULLCORD_URL` and `PULLCORD_KEY` from the environment. By default, it keeps a claim's epoch in a private file scoped to the URL, key, and task, so commands after `claim` take just the task ID. `--json` prints machine-readable output and errors; `events --follow` emits one JSON event per line in that mode.
 
-Commands that perform a single task write (`claim`, holder commands, `log`, `memo` with a value, `unblock`, `requeue`, and `cancel`) accept `--request-id <id>`. The CLI generates a fresh ID if omitted. On `network_error`, it reports the ID in the retry instructions and as `request_id` in the JSON error. Retry only the same write as the same agent with that ID. Replaying a successful claim returns its original epoch and deadline without extending the lease. `run` does not accept this option or retry the external command.
+Commands that perform a single task write (`claim`, holder commands, `log`, `memo` with a value, `unblock`, `requeue`, and `cancel`) accept `--request-id <id>`. The CLI generates a fresh ID if omitted. On `network_error`, it reports the ID in the retry instructions and as `request_id` in the JSON error. Retry only the same write as the same agent with that ID. `run` does not accept this option or retry the external command.
+
+`claim --request-id` skips the local epoch file because the reply may refer to an older claim. Replaying a successful claim returns its original epoch and deadline without extending the lease. Use that epoch as `--epoch <n>` on `renew`, `complete`, `fail`, `release`, or `block`. These holder commands require `--epoch` with `--request-id` and otherwise use the saved epoch if omitted. A holder's `network_error` reports the original `epoch` alongside `request_id` so a retry never needs to look up a newer claim.
 
 **Setup, for people:**
 - `pullcord init [--db <path>] [--keys <path>]`: initializes the database and prints a one-time admin key with all queues and actions. It will not replace an existing key file.

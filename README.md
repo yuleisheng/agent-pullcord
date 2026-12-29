@@ -51,7 +51,9 @@ pullcord complete 1 'Demo verified'
 
 Use the returned task ID instead of `1` if you started with an existing database. `pullcord --help` lists the commands. `pullcord run <queue|id> -- <command>` leases and runs a command locally; a decimal selector is an exact task ID. If renewal loses the claim, `run` stops the command and does not settle the task.
 
-If `claim` reports `network_error`, the hub may already have assigned a task. Repeat the same command with the same key and `--request-id <id>` from the error (`request_id` with `--json`). Omitting the ID starts a new claim and can take another task. This retry option works for [single task writes](docs/PRD.md#cli). For `run`, check the task and any external effects before running the command again.
+If `claim` reports `network_error`, the hub may already have assigned a task. Repeat the same command with the same key and `--request-id <id>` from the error (`request_id` with `--json`). Omitting the ID starts a new claim and can take another task. A replay returns the original lease without extending it or saving its epoch locally. Pass that epoch on subsequent commands, for example `pullcord complete 5 'Demo verified' --epoch 1` if the reply says `id: 5` and `epoch: 1`.
+
+When retrying [other single task writes](docs/PRD.md#cli), reuse the request ID and, for holder commands, the epoch from the error. For `run`, check the task and any external effects before running the command again.
 
 ## Connect a source or an agent
 
