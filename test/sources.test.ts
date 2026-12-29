@@ -175,9 +175,9 @@ function signedGitHub(event: string, payload: object) {
   return { body, headers }
 }
 
-function github(event: string, payload: object) {
+function github(event: string, payload: object, clock = now) {
   const { body, headers } = signedGitHub(event, payload)
-  return readSourceEvent('github', githubSecret, headers, body, now)
+  return readSourceEvent('github', githubSecret, headers, body, clock)
 }
 
 test('GitHub namespaces issue and workflow IDs and keeps one task identity across run attempts', async () => {
@@ -228,6 +228,27 @@ test('GitHub ignores other actions and authenticates even an ignored event', asy
   headers.delete('X-Hub-Signature-256')
   headers.set('X-Hub-Signature', `sha1=${createHmac('sha1', githubSecret).update(body).digest('hex')}`)
   await assert.rejects(readSourceEvent('github', githubSecret, headers, body, now), sourceError(401, 'unauthorized'))
+})
+
+test('GitHub validates the signed calendar date before applying the offset and freshness window', async () => {
+  const clock = Date.parse('2024-03-01T00:00:00Z')
+  const opened = (created_at: string) =>
+    github('issues', { ...githubIssue, issue: { ...githubIssue.issue, created_at } }, clock)
+  assert.equal((await opened('2024-03-01T05:25:00+05:30')).action, 'create')
+  assert.equal((await opened('2024-02-29T19:05:00-05:00')).action, 'create')
+  await assert.rejects(opened('2024-03-01T05:24:59.999+05:30'), sourceError(401, 'unauthorized'))
+  await assert.rejects(opened('2024-02-29T19:05:00.001-05:00'), sourceError(401, 'unauthorized'))
+
+  const invalidDate = sourceError(400, 'invalid_argument')
+  await assert.rejects(opened('2024-02-30T05:30:00+05:30'), invalidDate)
+  await assert.rejects(opened('2024-03-00T00:00:00Z'), invalidDate)
+  await assert.rejects(
+    github('workflow_run', {
+      ...githubRun,
+      workflow_run: { ...githubRun.workflow_run, updated_at: '2024-04-31T00:00:00Z' },
+    }),
+    invalidDate,
+  )
 })
 
 test('GitHub rejects stale events despite fresh unsigned headers or unrelated timestamps', async () => {

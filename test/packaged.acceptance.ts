@@ -183,13 +183,17 @@ async function listen(ws: ReturnType<typeof temporaryHub>, options: string[] = [
       headers: { ...headers, [header]: `${prefix}${digest}`, 'content-type': 'application/json' },
     })
   }
-  const pagerduty = (action: 'triggered' | 'resolved', secret: string = providers[0].secret) =>
+  const pagerduty = (
+    action: 'triggered' | 'resolved',
+    secret: string = providers[0].secret,
+    occurred_at = new Date(ws.now()).toISOString(),
+  ) =>
     signed('pagerduty', 'X-PagerDuty-Signature', 'v1=', secret, {
       event: {
         id: `delivery-${action}`,
         event_type: `incident.${action}`,
         resource_type: 'incident',
-        occurred_at: new Date(ws.now()).toISOString(),
+        occurred_at,
         data: { id: 'PGR0VU2', title: 'Checkout latency', html_url: 'https://example.test/incidents/PGR0VU2' },
       },
     })
@@ -335,11 +339,20 @@ test(
   },
 )
 
-test('a signed source cancellation clears a held claim on packaged serve', { timeout: 20_000 }, async (t) => {
-  const hub = await listen(workspace('cancellation'))
+test('only a valid, fresh signed resolution clears a held claim on packaged serve', { timeout: 20_000 }, async (t) => {
+  const ws = workspace('cancellation')
+  ws.setClock(Date.parse('2025-03-01T00:00:00Z'))
+  const hub = await listen(ws)
   t.after(() => hub.stop())
+  const { secret } = providers[0]
+  await rejected(await hub.pagerduty('triggered', secret, '2025-02-29T08:00:00+08:00'), 400, 'invalid_argument')
+  assert.deepEqual(await hub.snapshot(), { tasks: [], cursor: 0 })
   await ok(await hub.pagerduty('triggered'), 202)
   const task = await ok<WireTask>(await hub.post('/tasks/claim', { queue: 'incidents/', request_id: 'claim' }))
+  await rejected(await hub.pagerduty('resolved', secret, '2025-02-28T00:00:00Z'), 401, 'unauthorized')
+  await rejected(await hub.pagerduty('resolved', secret, '2025-02-29T00:00:00Z'), 400, 'invalid_argument')
+  assert.deepEqual(await hub.snapshot(), { tasks: [task], cursor: 2 })
+  assert.deepEqual(await hub.events(2), { events: [], cursor: 2 })
   await ok(await hub.pagerduty('resolved'), 202)
   await ok(await hub.pagerduty('resolved'), 202)
   const actual = await ok<WireTask>(await hub.get(`/tasks/${task.id}`))
