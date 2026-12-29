@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { once } from 'node:events'
+import { request as httpRequest } from 'node:http'
 import { test, type TestContext } from 'node:test'
 import { createHttpServer } from '../src/serve.ts'
 import { openStore, type Retry } from '../src/store.ts'
@@ -223,6 +224,70 @@ test('ending an MCP session stops only its pending claims and keeps its leases',
     [
       ['task.created', late[0]],
       ['task.created', late[1]],
+      ['task.created', available],
+      ['task.claimed', available],
+    ],
+  )
+})
+
+test('an MCP claim whose body arrives after its session ends takes nothing', { timeout: 10_000 }, async (t) => {
+  const { connect, request, server, url, ingest, events } = await hub(t)
+  const ending = await connect(worker)
+  const live = await connect(worker)
+  const id = ingest('work/late', 'manual')
+  const cursor = (await events()).length
+  const body = JSON.stringify({
+    jsonrpc: '2.0',
+    id: 'late',
+    method: 'tools/call',
+    params: { name: 'claim', arguments: { queue: 'work/late' } },
+  })
+  const received = once(server, 'request')
+  const claim = httpRequest(`${url}/mcp`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${worker}`, 'Content-Type': 'application/json', ...ending.headers },
+  })
+  claim.flushHeaders()
+  await received
+  await live.rpc('ping')
+  assert.equal((await request(worker, ending.headers, 'DELETE')).status, 204)
+  const answered = once(claim, 'response')
+  claim.end(body)
+  const [response] = await answered
+  assert.equal(response.statusCode, 404)
+  assert.equal(JSON.parse((await response.toArray()).join('')).id, 'late')
+  assert.equal((await live.call('show', { id })).state, 'ready')
+  assert.equal((await events()).length, cursor)
+})
+
+test('canceling an MCP claim stops only that wait and keeps the session', { timeout: 10_000 }, async (t) => {
+  const { connect, request, ingest, events } = await hub(t)
+  const session = await connect(worker)
+  const other = await connect(worker)
+  const cursor = (await events()).length
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  const canceled = await session.startClaim('work/canceled')
+  const waiting = await session.startClaim('work/waiting')
+  const cancel = (headers: HeadersInit, requestId: string) =>
+    request(worker, headers, 'POST', { method: 'notifications/cancelled', params: { requestId } })
+  assert.equal((await cancel(other.headers, waiting.queue)).status, 202)
+  assert.equal((await cancel(session.headers, 'unknown')).status, 202)
+  assert.equal((await cancel(session.headers, canceled.queue)).status, 202)
+
+  const late = ingest(canceled.queue, 'manual')
+  const available = ingest(waiting.queue, 'manual')
+  t.mock.timers.tick(1_000)
+  assert.equal((await (await waiting.response).json()).result.structuredContent.id, available)
+  assert.equal((await cancel(session.headers, waiting.queue)).status, 202)
+  const response = await canceled.response
+  assert.equal(response.status, 200)
+  const stopped = await response.json()
+  assert.deepEqual([stopped.id, stopped.error.code], [canceled.queue, -32000])
+  assert.equal((await session.call('show', { id: late })).state, 'ready')
+  assert.deepEqual(
+    (await events()).slice(cursor).map(({ type, task_id }: { type: string; task_id: number }) => [type, task_id]),
+    [
+      ['task.created', late],
       ['task.created', available],
       ['task.claimed', available],
     ],
