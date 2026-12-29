@@ -51,6 +51,8 @@ pullcord complete 1 'Demo verified'
 
 Use the returned task ID instead of `1` if you started with an existing database. `pullcord --help` lists the commands. `pullcord run <queue|id> -- <command>` leases and runs a command locally; a decimal selector is an exact task ID. If renewal loses the claim, `run` stops the command and does not settle the task.
 
+If `claim` reports `network_error`, the hub may already have assigned a task. Repeat the same command with the same key and `--request-id <id>` from the error (`request_id` with `--json`). Omitting the ID starts a new claim and can take another task. This retry option works for [single task writes](docs/PRD.md#cli). For `run`, check the task and any external effects before running the command again.
+
 ## Connect a source or an agent
 
 - Put the hub behind an HTTPS reverse proxy or tunnel before exposing it outside its host. It listens on loopback by default. Pass `pullcord serve --public-url https://hub.example.com` and use the same base in `PULLCORD_URL` when printing source URLs or MCP snippets. A proxy base with a path prefix must strip that prefix upstream. Forward the original body, signature and authorization headers, and MCP session/version headers; allow at least 30 seconds for long-polling requests.
