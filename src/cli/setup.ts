@@ -103,7 +103,7 @@ export function createKey(
       { agent, queues: scopes, can: actions, sha256 },
     ])
     writeConfig(keys, entries)
-    const mcp = { mcpServers: { pullcord: { url, headers: { Authorization: `Bearer ${key}` } } } }
+    const mcp = { mcpServers: { pullcord: { type: 'http', url, headers: { Authorization: `Bearer ${key}` } } } }
     return { agent, queues: scopes, can: actions, key, mcp, restart_required: true }
   })
 }
