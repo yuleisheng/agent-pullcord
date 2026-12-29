@@ -171,7 +171,7 @@ The hub serves MCP itself at `/mcp`, over streamable HTTP, authenticated with th
 
 - **Tools** mirror the agent commands: claim, renew, complete, fail, release, block, log, memo, list, and show.
 - **Holder writes** take the task ID and epoch returned by the original `claim` for that attempt. The session only accepts epochs returned by its own claim calls. Each request still needs the same agent's bearer key. Restarting the hub, ending a session, or leaving it idle for an hour discards the session; durable claims still follow the lease rules. To retry a holder write in a new session, replay the original claim with its `request_id` first. A replay returns the original epoch and does not extend its lease.
-- **`claim` waits** at most 30 seconds, like the HTTP API. An agent that needs to wait longer calls it again.
+- **`claim` waits** at most 30 seconds, like the HTTP API. An agent that needs to wait longer calls it again. `DELETE /mcp` returns `204` when it ends a session. Claims still waiting in that session return `404` (session not found). The hub leaves existing leases intact.
 - **Writes** can take an optional `request_id` for retries; if omitted, the hub generates a new ID. Tool failures preserve the HTTP API's stable error code. `memo` with no `value` reads the task's memo with the `read` grant.
 - **Transport** supports MCP revisions `2025-11-25` and `2025-06-18`, with JSON responses and the `MCP-Session-Id` header. There is no standalone SSE stream. If `Origin` is present, it must match the hub's bound origin or the origin set by `serve --public-url`; an untrusted origin returns `403`. `serve --json` still reports the bound URL.
 - **`run` is CLI only.**

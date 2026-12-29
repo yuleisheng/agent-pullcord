@@ -88,6 +88,7 @@ interface Session {
   initialized: boolean
   lastUsed: number
   claims: Set<string>
+  pendingClaims: AbortController
 }
 
 type Fetch = (request: Request) => Promise<Response>
@@ -99,6 +100,10 @@ function isObject(value: unknown): value is Record<string, unknown> {
 
 function rpcError(id: RpcId, code: number, message: string, status = 200): Response {
   return Response.json({ jsonrpc: '2.0', id, error: { code, message } }, { status, headers: CACHE_HEADERS })
+}
+
+function sessionNotFound(id: RpcId) {
+  return rpcError(id, -32000, 'MCP session not found. Initialize a new session.', 404)
 }
 
 function rpcResult(id: RpcId, result: object, sessionId?: string): Response {
@@ -142,7 +147,7 @@ async function callTool(request: Request, send: Fetch, session: Session, name: s
           ...(body && { 'Content-Type': 'application/json' }),
         },
         body: payload,
-        signal: request.signal,
+        signal: name === 'claim' ? AbortSignal.any([request.signal, session.pendingClaims.signal]) : request.signal,
       }),
     )
   }
@@ -205,6 +210,11 @@ async function callTool(request: Request, send: Fetch, session: Session, name: s
 
 export function createMcp(readJson: (request: Request) => Promise<unknown>) {
   const sessions = new Map<string, Session>()
+  function endSession(id: string) {
+    sessions.get(id)?.pendingClaims.abort()
+    sessions.delete(id)
+  }
+
   return async (request: Request, actor: string, send: Fetch): Promise<Response> => {
     const version = request.headers.get('MCP-Protocol-Version')
     if (version !== null && !VERSIONS.includes(version))
@@ -214,8 +224,8 @@ export function createMcp(readJson: (request: Request) => Promise<unknown>) {
     const session = sessionId === null ? undefined : sessions.get(sessionId)
     const expired = session !== undefined && now - session.lastUsed >= SESSION_IDLE_MS
     if (sessionId !== null && (!session || session.actor !== actor || expired)) {
-      if (expired) sessions.delete(sessionId)
-      return rpcError(null, -32000, 'MCP session not found. Initialize a new session.', 404)
+      if (expired) endSession(sessionId)
+      return sessionNotFound(null)
     }
     if (session && version !== null && version !== session.version) {
       return rpcError(null, -32600, 'Send the MCP protocol version negotiated at initialization.', 400)
@@ -227,7 +237,7 @@ export function createMcp(readJson: (request: Request) => Promise<unknown>) {
     if (session) session.lastUsed = now
     if (method === 'DELETE') {
       if (sessionId === null) return rpcError(null, -32600, 'Send the MCP-Session-Id header.', 400)
-      sessions.delete(sessionId)
+      endSession(sessionId)
       return new Response(null, { status: 204, headers: CACHE_HEADERS })
     }
 
@@ -257,10 +267,17 @@ export function createMcp(readJson: (request: Request) => Promise<unknown>) {
       ) {
         return rpcError(id, -32602, 'Initialize with protocolVersion, capabilities and clientInfo.')
       }
-      for (const [key, stale] of sessions) if (now - stale.lastUsed >= SESSION_IDLE_MS) sessions.delete(key)
+      for (const [key, stale] of sessions) if (now - stale.lastUsed >= SESSION_IDLE_MS) endSession(key)
       const version = VERSIONS.includes(params.protocolVersion) ? params.protocolVersion : VERSIONS[0]
       const sessionId = crypto.randomUUID()
-      sessions.set(sessionId, { actor, version, initialized: false, lastUsed: performance.now(), claims: new Set() })
+      sessions.set(sessionId, {
+        actor,
+        version,
+        initialized: false,
+        lastUsed: performance.now(),
+        claims: new Set(),
+        pendingClaims: new AbortController(),
+      })
       return rpcResult(
         id,
         {
@@ -291,6 +308,8 @@ export function createMcp(readJson: (request: Request) => Promise<unknown>) {
     if (Object.keys(args).some((key) => !Object.hasOwn(selected.inputSchema.properties, key))) {
       return rpcResult(id, invalidTool('Supply only the arguments listed in the tool schema.'))
     }
-    return rpcResult(id, await callTool(request, send, session, selected.name, args))
+    const result = await callTool(request, send, session, selected.name, args)
+    if (selected.name === 'claim' && result.isError && session.pendingClaims.signal.aborted) return sessionNotFound(id)
+    return rpcResult(id, result)
   }
 }
