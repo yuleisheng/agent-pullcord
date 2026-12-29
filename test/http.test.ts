@@ -1106,6 +1106,19 @@ test(
   },
 )
 
+test('ignored deliveries leave the ingest limit to those that act on a task', { timeout: 10_000 }, async (t) => {
+  const hub = await workingHub(t, 'ignored-deliveries', [
+    { name: 'pagerduty', provider: 'pagerduty', queue: checkoutQueue, secret: primarySecret },
+  ])
+  const ignored = JSON.stringify({ event: { event_type: 'incident.acknowledged' } })
+  const send = (type: 'triggered' | 'resolved') => pagerDutyDelivery(hub, 'pagerduty', type, primarySecret, Date.now())
+  for (let i = 0; i < 120; i++) {
+    assert.equal((await signedDelivery(hub, 'pagerduty', 'pagerduty', primarySecret, ignored)).status, 202)
+    assert.equal((await send('resolved')).status, 202)
+  }
+  await error(await send('triggered'), 429, 'rate_limited')
+})
+
 test(
   'ingest bounds chunked bodies and rate-limits verified deliveries per configured name',
   { timeout: 10_000 },

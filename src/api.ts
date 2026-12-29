@@ -404,6 +404,7 @@ function createIngest(store: TaskStore, config: unknown) {
     source.used++
     request.signal.throwIfAborted()
     const event = readEvent(Date.now())
+    if (event.action === 'ignore') source.used--
     const actor = `source:${name}`
     if (event.action === 'create') {
       store.ingest({ ...event.task, source: name, queue: source.queue, retry: source.retry }, { actor })
