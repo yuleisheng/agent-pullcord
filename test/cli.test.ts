@@ -141,7 +141,7 @@ async function dropConnections(
   t: TestContext,
   server: Awaited<ReturnType<typeof hub>>,
   path: string,
-  ...losses: ('request' | 'headers' | 'body')[]
+  ...losses: ('request' | 'headers' | 'body' | 'gateway')[]
 ) {
   const proxy = createServer((req, res) => {
     const loss = req.url === path && losses.shift()
@@ -153,7 +153,9 @@ async function dropConnections(
       if (loss && reply.statusCode === 200) {
         reply.resume()
         if (loss === 'headers') res.destroy()
-        else {
+        else if (loss === 'gateway') {
+          res.writeHead(504).end(JSON.stringify({ code: 'network_error', message: 'Upstream connection lost.' }))
+        } else {
           res.writeHead(200, { 'Content-Length': '100' })
           res.write('{"id":', () => res.destroy())
         }
@@ -172,7 +174,8 @@ test('a CLI claim retried after lost replies takes only the original task', { ti
   const queue = 'incidents/retry'
   const older = server.seed(queue, 'older')
   const newer = server.seed(queue, 'newer')
-  const command = await dropConnections(t, server, '/tasks/claim', 'headers', 'body')
+  const interruptions = ['body', 'gateway'] as const
+  const command = await dropConnections(t, server, '/tasks/claim', 'headers', ...interruptions)
   const args = ['claim', queue, '--lease', '10s']
   const lost = failure(await command.call(args), 'network_error')
   assert.ok(lost.request_id)
@@ -181,7 +184,9 @@ test('a CLI claim retried after lost replies takes only the original task', { ti
 
   server.setTime(clockStart + 1_000)
   const retry = [...args, '--request-id', lost.request_id]
-  assert.equal(failure(await command.call(retry), 'network_error').request_id, lost.request_id)
+  for (const loss of interruptions) {
+    assert.equal(failure(await command.call(retry), 'network_error').request_id, lost.request_id, loss)
+  }
   const claimed = success(await command.call(retry))
   assert.deepEqual(
     [claimed.id, claimed.epoch, claimed.attempts, claimed.lease_expires_at],
@@ -237,6 +242,25 @@ test('retrying an undelivered completion cannot use a later lease of the same ke
   failure(await command.call([...retry, '--epoch', String(lost.epoch)]), 'claim_lost')
   assert.equal(server.store.task(id).state, 'claimed')
   assert.deepEqual(server.store.events(), before)
+})
+
+test('a renewal retry keeps the first deadline and appends no second event', { timeout: 10_000 }, async (t) => {
+  const server = await hub(t)
+  const queue = 'incidents/renew'
+  const id = server.seed(queue, 'task')
+  const command = await dropConnections(t, server, `/tasks/${id}/renew`, 'gateway')
+  success(await command.call(['claim', queue, '--lease', '10s']))
+  const args = ['renew', String(id), '--lease', '30s']
+  const lost = failure(await command.call(args), 'network_error')
+  assert.ok(lost.request_id)
+  assert.equal(lost.epoch, 1)
+  server.setTime(clockStart + 1_000)
+  const replay = success(await command.call([...args, '--request-id', lost.request_id, '--epoch', String(lost.epoch)]))
+  assert.equal(replay.lease_expires_at, clockStart + 30_000)
+  assert.deepEqual(
+    server.store.events({ after: 2 }).map(({ type, requestId }) => [type, requestId]),
+    [['task.renewed', lost.request_id]],
+  )
 })
 
 test('a lost release reply replays the original result after a new claim', { timeout: 10_000 }, async (t) => {
