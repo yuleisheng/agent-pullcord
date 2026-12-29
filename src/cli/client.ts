@@ -84,7 +84,7 @@ export class Client {
         typeof data.code === 'string' &&
         typeof data.message === 'string'
       ) {
-        throw new CliError(data.code, data.message, response.status)
+        throw new CliError(data.code, data.message, response.status, data.code === 'network_error' ? body : undefined)
       }
       throw new CliError('invalid_response', `The hub returned HTTP ${response.status}.`, response.status)
     }
