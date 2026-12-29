@@ -186,8 +186,10 @@ async function callTool(
     response = await dispatch(`/tasks?${query}`)
   } else if (name === 'show' || (name === 'memo' && !Object.hasOwn(args, 'value'))) {
     const key = args.key
-    if (name === 'memo' && (typeof key !== 'string' || !key.trim()))
-      return invalidTool('key must be a non-empty string.')
+    if (name === 'memo') {
+      if (typeof key !== 'string' || !key.trim()) return invalidTool('key must be a non-empty string.')
+      if (/\p{Surrogate}/u.test(key)) return invalidTool('key must be a well-formed Unicode string.')
+    }
     response = await dispatch(task)
     if (name === 'memo' && response.ok && typeof key === 'string') {
       const { memos } = (await response.json()) as { memos: Record<string, unknown> }
