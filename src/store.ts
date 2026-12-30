@@ -1,6 +1,6 @@
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
 import { DEFAULT_LEASE_MS, MAX_LEASE_MS, MIN_LEASE_MS, StoreError } from './store-contract.ts'
-import { parseTaskJson } from './task-json.ts'
+import { parseTaskJson, stringifyTaskJson } from './task-json.ts'
 
 export { DEFAULT_LEASE_MS, MAX_LEASE_MS, MIN_LEASE_MS, StoreError, type ErrorCode } from './store-contract.ts'
 
@@ -269,7 +269,7 @@ export class Store {
           input.severity ?? null,
           JSON.stringify(labels),
           input.sourceUrl ?? null,
-          JSON.stringify(input.payload ?? null),
+          stringifyTaskJson(input.payload ?? null),
           input.adapter ?? null,
           retry,
           maxAttempts,

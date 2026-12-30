@@ -259,28 +259,42 @@ test('signed webhook numbers survive claim, restart, replay, CLI and MCP', { tim
   const ws = workspace('numbers')
   const quoted = JSON.stringify('"1e400" and \\1234567890123456789')
   const samples = `"samples":[1234567890123456789,1e400,1e-400,0.1234567890123456789,-0,42,-3.25,"1234567890123456789",${quoted}]`
-  const nested = `${'['.repeat(3_000)}{${samples}}${']'.repeat(3_000)}`
+  const nested = `${'{"items":['.repeat(5_000)}{${samples}}${']}'.repeat(5_000)}`
   const body = `{"timestamp":${ws.now()},"dedupe_key":"numbers","title":"Numbers","nested":${nested}}`
   const deliver = (hub: Hub) => hub.signed('safe', 'X-Pullcord-Signature', 'sha256=', providers[1].secret, body)
   const claim = { queue: 'incidents/safe', request_id: 'claim-numbers' }
-  const check = (raw: string) => assert.ok(raw.includes(samples), raw)
+  const check = (raw: string) => assert.ok(raw.includes(nested), raw)
 
   const first = await listen(ws)
   t.after(() => first.stop())
   await ok(await deliver(first), 202)
   const claimed = await first.post('/tasks/claim', claim)
   assert.equal(claimed.status, 200)
-  check(await claimed.text())
+  const raw = await claimed.text()
+  check(raw)
+  const { id, epoch } = JSON.parse(raw) as WireTask
+  for (const action of ['renew', 'complete']) {
+    const response = await first.post(`/tasks/${id}/${action}`, { epoch, request_id: action })
+    assert.equal(response.status, 200)
+    check(await response.text())
+  }
   assert.equal(await first.stop('SIGKILL'), 'SIGKILL')
 
   const restarted = await listen(ws)
   t.after(() => restarted.stop())
   await ok(await deliver(restarted), 202)
-  check(await (await restarted.get('/tasks/1')).text())
-  check(await (await restarted.post('/tasks/claim', claim)).text())
-  assert.deepEqual(await restarted.events(2), { events: [], cursor: 2 })
+  const detail = await (await restarted.get(`/tasks/${id}`)).text()
+  check(detail)
+  assert.equal(JSON.parse(detail).state, 'completed')
+  const replay = await (await restarted.post('/tasks/claim', claim)).text()
+  check(replay)
+  assert.equal(JSON.parse(replay).state, 'claimed')
+  assert.deepEqual(
+    (await restarted.events()).events.map(({ type }) => type),
+    ['task.created', 'task.claimed', 'task.renewed', 'task.completed'],
+  )
   check(
-    execFileSync(bin, ['--json', 'show', '1'], {
+    execFileSync(bin, ['--json', 'show', String(id)], {
       cwd: ws.cwd,
       encoding: 'utf8',
       timeout: 5_000,
@@ -288,7 +302,7 @@ test('signed webhook numbers survive claim, restart, replay, CLI and MCP', { tim
     }),
   )
   const call = await connectMcp(restarted, { Authorization: `Bearer ${watcher}` })
-  const shown = await call('show', { id: 1 })
+  const shown = await call('show', { id })
   assert.equal(shown.isError, false, shown.raw)
   check(shown.raw)
   check(shown.content[0].text)
