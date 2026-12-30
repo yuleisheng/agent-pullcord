@@ -37,6 +37,8 @@ export interface Task {
   untrusted: { title: string; payload: unknown }
 }
 
+export type TaskSummary = Omit<Task, 'untrusted'> & { untrusted: { title: string } }
+
 export interface TaskEvent {
   seq: number
   taskId: number
@@ -173,6 +175,8 @@ interface Row {
   updated_at: number
 }
 
+type SummaryRow = Omit<Row, 'payload'>
+
 /**
  * Opens the store at `path`, creating it if needed. The process keeps an exclusive
  * lock until `close()`: a second process fails with `store_locked` (PRD D1).
@@ -203,6 +207,7 @@ export class Store {
   #db: DatabaseSync
   #clock: () => number
   #truncatesNul: boolean
+  #summaryColumns: string
   #selectTasks: string
 
   constructor(db: DatabaseSync, clock: () => number) {
@@ -210,9 +215,10 @@ export class Store {
     this.#clock = clock
     // Older node:sqlite reads TEXT up to the first NUL: https://github.com/nodejs/node/blob/v22.18.0/src/node_sqlite.cc#L91-L104
     this.#truncatesNul = db.prepare('SELECT char(0) AS nul').get()?.nul !== '\0'
-    this.#selectTasks = `SELECT id, labels, payload, retry, max_attempts, attempts, state, epoch, lease_expires_at,
+    this.#summaryColumns = `id, labels, retry, max_attempts, attempts, state, epoch, lease_expires_at,
       ready_at, created_at, updated_at, ${this.#textColumns('queue', 'kind', 'source', 'dedupe_key', 'correlation_key')},
-      ${this.#textColumns('title', 'severity', 'source_url', 'adapter', 'holder', 'result', 'reason')} FROM tasks`
+      ${this.#textColumns('title', 'severity', 'source_url', 'adapter', 'holder', 'result', 'reason')}`
+    this.#selectTasks = `SELECT payload, ${this.#summaryColumns} FROM tasks`
   }
 
   close(): void {
@@ -450,11 +456,11 @@ export class Store {
   }
 
   /**
-   * Matching tasks, oldest first, with the event cursor they reflect. Read events after
-   * `cursor` to follow every change from here on. A queue list matches any of its selectors.
+   * Matching tasks without their payloads, oldest first, with the event cursor they reflect. Read events
+   * after `cursor` to follow every change from here on. A queue list matches any of its selectors.
    */
   tasks(filter: { queue?: string | string[]; state?: TaskState; labels?: Labels } = {}): {
-    tasks: Task[]
+    tasks: TaskSummary[]
     cursor: number
   } {
     let { queue } = filter
@@ -464,7 +470,7 @@ export class Store {
     } else if (queue !== undefined) checkText(queue, 'queue')
     return this.#run(() => {
       const rows = this.#rows(filter.state, queue).filter((row) => hasLabels(row, filter.labels))
-      return { tasks: rows.map(toTask), cursor: this.#cursor() }
+      return { tasks: rows.map(toSummary), cursor: this.#cursor() }
     })
   }
 
@@ -684,7 +690,7 @@ export class Store {
     }
   }
 
-  #rows(state: TaskState | undefined, queue: string | string[] | undefined): Row[] {
+  #rows(state: TaskState | undefined, queue: string | string[] | undefined): SummaryRow[] {
     const where: string[] = []
     const params: (string | number)[] = []
     if (state !== undefined) {
@@ -702,8 +708,8 @@ export class Store {
       where.push(queuePredicate(queue))
       params.push(queue)
     }
-    return this.#all(
-      `${this.#selectTasks} ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY id`,
+    return this.#all<SummaryRow>(
+      `SELECT ${this.#summaryColumns} FROM tasks ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY id`,
       ...params,
     )
   }
@@ -770,7 +776,7 @@ function toEvent(row: EventRow): TaskEvent {
   }
 }
 
-function toTask(row: Row): Task {
+function toSummary(row: SummaryRow): TaskSummary {
   return {
     id: row.id,
     queue: row.queue,
@@ -794,8 +800,12 @@ function toTask(row: Row): Task {
     reason: row.reason,
     createdAt: row.created_at,
     updatedAt: row.updated_at,
-    untrusted: { title: row.title, payload: JSON.parse(row.payload) },
+    untrusted: { title: row.title },
   }
+}
+
+function toTask(row: Row): Task {
+  return { ...toSummary(row), untrusted: { title: row.title, payload: JSON.parse(row.payload) } }
 }
 
 function queuePredicate(queue: string): string {

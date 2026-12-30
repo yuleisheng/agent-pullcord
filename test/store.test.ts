@@ -83,7 +83,7 @@ test('a claim takes the oldest ready task that matches its queue and labels', ()
   assert.equal(store.claim({ queue: 'incidents/' }, B), null)
 })
 
-test('queue claims stop at the first match and read only its payload', (t) => {
+test('queue claims stop at the first match and read only its payload, and lists read none', (t) => {
   const labels = { urgency: 'high', team: 'ops' }
   const first = store.ingest(incident('P\0first', { labels: { urgency: 'high' } }), source).task
   const match = store.ingest(incident('P\0match', { queue: 'incidents/search', labels }), source).task
@@ -112,6 +112,10 @@ test('queue claims stop at the first match and read only its payload', (t) => {
   assert.equal(store.claim({ queue: first.queue }, B)?.dedupeKey, 'P\0first')
   assert.deepEqual(reads.payload, new Set([first.id]))
   assert.deepEqual(reads.labels, new Set([first.id]))
+
+  reads.payload.clear()
+  assert.equal(store.tasks().tasks.length, 3)
+  assert.deepEqual(reads.payload, new Set())
 })
 
 test('a holder write succeeds until its lease ends and fails from that moment', () => {
@@ -543,13 +547,13 @@ test('a claim whose receipt fails rolls back and can be retried after restart', 
 
   const reopened = openStore({ path, clock: () => now })
   t.after(() => reopened.close())
-  assert.deepEqual(reopened.tasks(), { tasks: [task], cursor: 1 })
+  assert.deepEqual(reopened.task(task.id), { ...task, memos: {} })
   assert.deepEqual(reopened.events({ after: 1 }), [])
 
   const claimed = reopened.claim(filter, claimant)
   assert.ok(claimed)
   assert.deepEqual([claimed.state, claimed.holder, claimed.epoch, claimed.attempts], ['claimed', A.actor, 1, 1])
-  assert.deepEqual(reopened.tasks(), { tasks: [claimed], cursor: 2 })
+  assert.deepEqual(reopened.task(task.id), { ...claimed, memos: {} })
 
   now += 1
   assert.deepEqual(reopened.claim(filter, claimant), claimed)

@@ -54,7 +54,7 @@ Use the `id` and `epoch` from that claim. For example, if both are `1`:
 pullcord complete 1 'Demo verified' --epoch 1
 ```
 
-**Upgrading scripts:** `renew`, `complete`, `fail`, `release`, and `block` now require `--epoch` even on the first claim. Save the ID and epoch together for each attempt. Never substitute the latest epoch from `show` or another claim: the same agent can reclaim the task. The CLI no longer reads or writes local epoch files.
+**Upgrading scripts:** `renew`, `complete`, `fail`, `release`, and `block` now require `--epoch` even on the first claim. Save the ID and epoch together for each attempt. Never substitute the latest epoch from `show` or another claim: the same agent can reclaim the task. The CLI no longer reads or writes local epoch files. Once the hub is upgraded, `GET /tasks`, the MCP `list` tool and `tasks` from any CLI version no longer return payloads; use `GET /tasks/:id` or `show` to read one.
 
 `pullcord --help` lists the commands. `pullcord run <queue|id> -- <command>` leases and runs a command locally and handles the epoch itself. A decimal selector is an exact task ID. If renewal loses the claim, `run` stops the command and does not settle the task.
 

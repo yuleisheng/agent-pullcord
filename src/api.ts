@@ -2,7 +2,7 @@ import { HOLDER_ACTIONS, parseKeyConfig, parseSourceConfig, type Action } from '
 import { createMcp } from './mcp.ts'
 import { SourceError, verifySourceDelivery } from './sources/index.ts'
 import { MAX_LEASE_MS, MIN_LEASE_MS, StoreError, type ErrorCode } from './store-contract.ts'
-import type { Labels, Store, Task, TaskEvent, TaskState, Writer } from './store.ts'
+import type { Labels, Store, Task, TaskEvent, TaskState, TaskSummary, Writer } from './store.ts'
 
 type TaskStore = Pick<
   Store,
@@ -222,7 +222,7 @@ function listFilter(query: URLSearchParams): { queue?: string; state?: TaskState
   return { queue, state, labels }
 }
 
-function taskJson(task: Task) {
+function taskJson(task: Task | TaskSummary) {
   return {
     id: task.id,
     queue: task.queue,

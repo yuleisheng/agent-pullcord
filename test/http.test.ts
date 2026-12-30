@@ -174,12 +174,13 @@ test(
     assert.equal(Object.hasOwn(detail, 'title'), false)
     assert.equal(Object.hasOwn(detail, 'payload'), false)
     assert.equal(Object.hasOwn(tasks[0], 'memos'), false)
+    assert.deepEqual(tasks[0].untrusted, { title: 'Check checkout' })
     await error(await server.get('/tasks?state=waiting', reader), 400, 'invalid_argument')
     await error(await server.get('/tasks?label=payments', reader), 400, 'invalid_argument')
   },
 )
 
-test('HTTP lists skip payloads outside the granted queues before decoding', { timeout: 10_000 }, async (t) => {
+test('HTTP lists decode no payloads and no tasks outside the granted queues', { timeout: 10_000 }, async (t) => {
   const { db, keys, checkout, search, sibling, nested } = fixture('list-scopes')
   const seed = openStore({ path: db, clock: () => now })
   const ops = ingestTask(seed, 'ops\0🔥/db', 'database')
@@ -195,7 +196,8 @@ test('HTTP lists skip payloads outside the granted queues before decoding', { ti
     ]),
   )
   const sqlite = new DatabaseSync(db)
-  sqlite.prepare("UPDATE tasks SET payload = 'invalid JSON' WHERE id = ?").run(sibling)
+  sqlite.exec("UPDATE tasks SET payload = 'invalid JSON'")
+  sqlite.prepare("UPDATE tasks SET labels = 'invalid JSON' WHERE id = ?").run(sibling)
   sqlite.close()
   const server = await start(db, keys)
   t.after(() => server.stop())
@@ -439,7 +441,7 @@ test(
       'request_id_reused',
     )
     const { tasks, cursor } = await ok(await restarted.get('/tasks', watcher))
-    assert.deepEqual(tasks, [claimed])
+    assert.deepEqual(tasks, [{ ...claimed, untrusted: { title: claimed.untrusted.title } }])
     assert.equal(cursor, 2)
 
     const catchup = await ok(await restarted.get(`/events?after=${before.cursor}`, watcher))
