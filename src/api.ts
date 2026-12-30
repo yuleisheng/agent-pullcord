@@ -283,6 +283,7 @@ async function watch(store: TaskStore, agent: Agent, query: URLSearchParams, sig
 }
 
 function claimFilter(store: TaskStore, agent: Agent, body: Record<string, unknown>): Parameters<TaskStore['claim']>[0] {
+  if (Object.hasOwn(body, 'label')) invalid('Use labels instead of label for queue claims. Omit both for ID claims.')
   const lease = leaseMs(body.lease)
   if (body.id !== undefined) {
     const id = integer(body.id, 'id')
