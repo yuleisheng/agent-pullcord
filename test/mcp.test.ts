@@ -441,7 +441,7 @@ test('an MCP memo cannot silently change a non-finite JSON number into null', { 
 })
 
 test(
-  'same-session MCP reclaims fence delayed work and a new session can replay the original claim',
+  'MCP reclaims fence delayed work in every session and another session can finish the current claim',
   { timeout: 10_000 },
   async (t) => {
     const { connect, advance, events } = await hub(t)
@@ -450,8 +450,6 @@ test(
     const firstClaim = { queue: 'work/', lease: 10, request_id: 'first-claim' }
     const first = await a.call('claim', firstClaim)
     assert.equal(first.epoch, 1)
-    await b.call('show', { id: first.id })
-    await b.call('complete', { id: first.id, epoch: first.epoch }, 'claim_lost')
     await a.call('complete', { id: first.id }, 'invalid_argument')
 
     advance(10_000)
@@ -461,19 +459,14 @@ test(
     assert.equal(fresh.id, first.id)
     assert.deepEqual(await a.call('claim', firstClaim), first)
     const before = await events()
-    await a.call(
-      'complete',
-      { id: first.id, epoch: first.epoch, result: 'stale', request_id: 'delayed-work' },
-      'claim_lost',
-    )
+    const delayed = { id: first.id, epoch: first.epoch, result: 'stale', request_id: 'delayed-work' }
+    for (const session of [a, b]) await session.call('complete', delayed, 'claim_lost')
     assert.deepEqual(await events(), before)
     const finish = { id: fresh.id, epoch: fresh.epoch, result: 'settled', request_id: 'finish-once' }
-    const completed = await a.call('complete', finish)
+    const completed = await b.call('complete', finish)
     assert.deepEqual([completed.state, completed.result], ['completed', 'settled'])
     assert.deepEqual(await a.call('complete', finish), completed)
-    await b.call('complete', finish, 'claim_lost')
     assert.deepEqual(await b.call('claim', secondClaim), fresh)
-    assert.deepEqual(await b.call('complete', finish), completed)
     assert.deepEqual(
       (await events()).slice(before.length).map(({ type }: { type: string }) => type),
       ['task.completed'],

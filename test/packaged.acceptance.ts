@@ -646,7 +646,7 @@ test('the installed CLI reports a single JSON error from init and serve with Nod
 })
 
 test(
-  'the installed CLI takes a new hub from init to its first claimed task and configures an MCP agent',
+  'the installed CLI takes a new hub from init to its first claim and an MCP agent that outlasts a restart',
   { timeout: 20_000 },
   async (t) => {
     const ws = temporaryHub('onboarding')
@@ -722,11 +722,15 @@ test(
     assert.equal(claim.isError, false, JSON.stringify(claim.structuredContent))
     const issue = claim.structuredContent
     assert.deepEqual([issue.state, issue.dedupe_key], ['claimed', 'issue:109'])
-    const completed = await call('complete', { id: issue.id, epoch: issue.epoch })
+    assert.equal(await hub.stop('SIGKILL'), 'SIGKILL')
+    const restarted = await listen(ws, ['--public-url', publicUrl])
+    t.after(() => restarted.stop())
+    const resumed = await connectMcp(restarted, mcp.headers, origin)
+    const completed = await resumed('complete', { id: issue.id, epoch: issue.epoch })
     assert.equal(completed.isError, false, JSON.stringify(completed.structuredContent))
     assert.equal(completed.structuredContent.state, 'completed')
     assert.deepEqual(
-      (await ok<{ tasks: WireTask[] }>(await hub.get('/tasks', admin_key))).tasks.map(({ state }) => state),
+      (await ok<{ tasks: WireTask[] }>(await restarted.get('/tasks', admin_key))).tasks.map(({ state }) => state),
       ['completed', 'completed'],
     )
   },

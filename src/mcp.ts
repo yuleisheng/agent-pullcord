@@ -1,4 +1,3 @@
-import { HOLDER_ACTIONS } from './config.ts'
 import { MAX_LEASE_MS, MIN_LEASE_MS } from './store-contract.ts'
 
 const VERSIONS = ['2025-11-25', '2025-06-18']
@@ -41,13 +40,10 @@ const tools = [
     },
     ['queue'],
   ),
-  tool('renew', 'Extend the lease on a task claimed in this session.', { id, epoch, lease, request_id }, [
-    'id',
-    'epoch',
-  ]),
+  tool('renew', 'Extend the lease on a task you claimed.', { id, epoch, lease, request_id }, ['id', 'epoch']),
   tool(
     'complete',
-    'Finish a task claimed in this session, optionally recording a result.',
+    'Finish a task you claimed, optionally recording a result.',
     { id, epoch, result: text, request_id },
     ['id', 'epoch'],
   ),
@@ -63,7 +59,7 @@ const tools = [
     },
     ['id', 'epoch', 'reason'],
   ),
-  tool('release', 'Give back a task claimed in this session without spending an attempt.', { id, epoch, request_id }, [
+  tool('release', 'Give back a task you claimed without spending an attempt.', { id, epoch, request_id }, [
     'id',
     'epoch',
   ]),
@@ -87,7 +83,6 @@ interface Session {
   version: string
   initialized: boolean
   lastUsed: number
-  claims: Set<string>
   pendingClaims: Map<AbortController, RpcId>
 }
 
@@ -128,7 +123,6 @@ async function callTool(
   request: Request,
   signal: AbortSignal,
   send: Fetch,
-  session: Session,
   name: string,
   args: Record<string, unknown>,
 ) {
@@ -158,7 +152,7 @@ async function callTool(
       }),
     )
   }
-  const { id, epoch, ...rest } = args
+  const { id, ...rest } = args
   if (name !== 'list' && name !== 'claim' && (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1)) {
     return invalidTool('Use a positive integer task ID.')
   }
@@ -199,23 +193,9 @@ async function callTool(
     }
   } else {
     const body = { request_id: crypto.randomUUID(), ...rest }
-    if (HOLDER_ACTIONS.some((action) => action === name)) {
-      if (typeof epoch !== 'number' || !Number.isSafeInteger(epoch) || epoch < 1) {
-        return invalidTool('Supply the positive integer epoch returned by the claim for this attempt.')
-      }
-      if (!session.claims.has(`${id}:${epoch}`)) {
-        return toolResult({ code: 'claim_lost', message: 'Claim the task in this MCP session before writing.' }, true)
-      }
-      response = await dispatch(`${task}/${name}`, { ...body, epoch })
-    } else {
-      response = await dispatch(name === 'claim' ? '/tasks/claim' : `${task}/${name}`, body)
-    }
+    response = await dispatch(name === 'claim' ? '/tasks/claim' : `${task}/${name}`, body)
   }
   const data = await response.json()
-  if (response.ok && name === 'claim') {
-    const { id, epoch } = data as { id: number; epoch: number }
-    session.claims.add(`${id}:${epoch}`)
-  }
   return toolResult(data, !response.ok)
 }
 
@@ -286,7 +266,6 @@ export function createMcp(readJson: (request: Request) => Promise<unknown>) {
         version,
         initialized: false,
         lastUsed: performance.now(),
-        claims: new Set(),
         pendingClaims: new Map(),
       })
       return rpcResult(
@@ -329,7 +308,7 @@ export function createMcp(readJson: (request: Request) => Promise<unknown>) {
     }
     try {
       const signal = AbortSignal.any([request.signal, claim.signal])
-      const result = await callTool(request, signal, send, session, selected.name, args)
+      const result = await callTool(request, signal, send, selected.name, args)
       if (!result.isError || !claim.signal.aborted) return rpcResult(id, result)
       return sessions.has(sessionId!) ? rpcError(id, -32000, 'The client canceled this claim.') : sessionNotFound(id)
     } finally {
