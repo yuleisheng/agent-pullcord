@@ -1,4 +1,5 @@
 import type { IngestInput } from '../store.ts'
+import { isRawNumber, parseTaskJson } from '../task-json.ts'
 
 export type SourceEvent =
   | { action: 'ignore' }
@@ -56,15 +57,18 @@ export async function verifySignature(
 export function decodeSourceBody(bytes: Uint8Array<ArrayBuffer>): Record<string, unknown> {
   let payload: unknown
   try {
-    payload = JSON.parse(decoder.decode(bytes))
-  } catch {
+    payload = parseTaskJson(decoder.decode(bytes))
+  } catch (error) {
+    if (error instanceof RangeError) {
+      throw new SourceError('invalid_argument', 'Reduce webhook nesting to preserve numbers. Send long IDs as strings.')
+    }
     throw new SourceError('invalid_argument', 'Send a valid UTF-8 JSON object as the webhook body.')
   }
   return requiredObject(payload, 'The webhook body')
 }
 
 export function requiredObject(value: unknown, field: string): Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+  if (typeof value !== 'object' || value === null || Array.isArray(value) || isRawNumber(value)) {
     throw new SourceError('invalid_argument', `${field} must be an object.`)
   }
   return value as Record<string, unknown>
@@ -87,14 +91,26 @@ export function isoTime(value: unknown): number {
   return Date.parse(value)
 }
 
+export function safeInteger(value: unknown): number | undefined {
+  if (isRawNumber(value)) {
+    const [mantissa, exponent = '0'] = value.rawJSON.split(/[eE]/)
+    const [whole, fraction = ''] = mantissa.split('.')
+    const places = fraction.length - Number(exponent)
+    if (places > 0 && /[1-9]/.test((whole + fraction).slice(-places))) return undefined
+    value = Number(value.rawJSON)
+  }
+  return typeof value === 'number' && Number.isSafeInteger(value) ? value : undefined
+}
+
 export function requireFresh(value: unknown, now: number): void {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value)) {
+  const timestamp = safeInteger(value)
+  if (timestamp === undefined) {
     throw new SourceError(
       'invalid_argument',
       'Use integer Unix milliseconds for Generic or an ISO 8601 timestamp with a time zone for GitHub and PagerDuty.',
     )
   }
-  if (Math.abs(value - now) > MAX_SKEW_MS) {
+  if (Math.abs(timestamp - now) > MAX_SKEW_MS) {
     throw new SourceError('unauthorized', 'Send a signed webhook timestamp within five minutes of the hub clock.')
   }
 }

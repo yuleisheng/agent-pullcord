@@ -1,4 +1,5 @@
 import { MAX_LEASE_MS, MIN_LEASE_MS } from './store-contract.ts'
+import { parseTaskJson } from './task-json.ts'
 
 const VERSIONS = ['2025-11-25', '2025-06-18']
 const SESSION_ID = 'MCP-Session-Id'
@@ -198,7 +199,7 @@ async function callTool(
     const body = { request_id: crypto.randomUUID(), ...rest }
     response = await dispatch(name === 'claim' ? '/tasks/claim' : `${task}/${name}`, body)
   }
-  const data = await response.json()
+  const data = parseTaskJson(await response.text())
   return toolResult(data, !response.ok)
 }
 

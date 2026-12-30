@@ -3,6 +3,7 @@ import {
   requiredObject,
   requiredString,
   requireFresh,
+  safeInteger,
   SourceError,
   sourceUrl,
   type SourceEvent,
@@ -16,9 +17,12 @@ function createTask(
   title: string,
   payload: Record<string, unknown>,
 ): SourceEvent {
-  const { id } = resource
-  if (typeof id !== 'number' || !Number.isSafeInteger(id) || id < 1) {
-    throw new SourceError('invalid_argument', `${kind}.id must be a positive safe integer.`)
+  const id = safeInteger(resource.id)
+  if (id === undefined || id < 1) {
+    throw new SourceError(
+      'invalid_argument',
+      `${kind}.id must be a positive safe integer. Use a Generic webhook to send long IDs as strings.`,
+    )
   }
   return {
     action: 'create',
