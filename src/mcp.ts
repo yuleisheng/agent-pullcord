@@ -7,7 +7,10 @@ const CACHE_HEADERS = { 'Cache-Control': 'no-store' }
 const word = { type: 'string', minLength: 1 }
 const text = { type: 'string' }
 const id = { type: 'integer', minimum: 1 }
-const epoch = { ...id, description: 'Epoch returned by the claim for this attempt.' }
+const epoch = {
+  ...id,
+  description: 'Epoch returned by the original claim for this attempt. Never substitute a newer one from show or list.',
+}
 const lease = {
   type: 'integer',
   minimum: MIN_LEASE_MS / 1000,

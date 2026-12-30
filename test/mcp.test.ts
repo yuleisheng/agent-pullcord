@@ -450,9 +450,14 @@ test(
     const firstClaim = { queue: 'work/', lease: 10, request_id: 'first-claim' }
     const first = await a.call('claim', firstClaim)
     assert.equal(first.epoch, 1)
-    await a.call('complete', { id: first.id }, 'invalid_argument')
+    for (const epoch of [undefined, '1', 0]) await a.call('complete', { id: first.id, epoch }, 'invalid_argument')
+    const claimed = await events()
 
     advance(10_000)
+    await b.call('complete', { id: first.id, epoch: first.epoch }, 'claim_lost')
+    advance(-1)
+    assert.deepEqual(await events(), claimed)
+    advance(1)
     const secondClaim = { ...firstClaim, request_id: 'second-claim' }
     const fresh = await a.call('claim', secondClaim)
     assert.equal(fresh.epoch, 2)
@@ -465,7 +470,8 @@ test(
     const finish = { id: fresh.id, epoch: fresh.epoch, result: 'settled', request_id: 'finish-once' }
     const completed = await b.call('complete', finish)
     assert.deepEqual([completed.state, completed.result], ['completed', 'settled'])
-    assert.deepEqual(await a.call('complete', finish), completed)
+    for (const session of [a, await connect(worker)])
+      assert.deepEqual(await session.call('complete', finish), completed)
     assert.deepEqual(await b.call('claim', secondClaim), fresh)
     assert.deepEqual(
       (await events()).slice(before.length).map(({ type }: { type: string }) => type),
@@ -475,7 +481,7 @@ test(
 )
 
 test(
-  'MCP claim races pick one holder and a successful old release replays after reclaim',
+  'MCP claim races pick one claim that the other session can renew and release, and the release replays after reclaim',
   { timeout: 10_000 },
   async (t) => {
     const { connect, events } = await hub(t)
@@ -492,8 +498,9 @@ test(
     assert.notEqual(winner, -1)
     assert.equal(contenders[1 - winner].result.structuredContent.code, 'nothing_ready')
 
-    const session = sessions[winner]
+    const session = sessions[1 - winner]
     const { id, epoch } = contenders[winner].result.structuredContent
+    await session.call('renew', { id, epoch })
     const release = { id, epoch, request_id: 'release-once' }
     const released = await session.call('release', release)
     assert.equal(released.state, 'ready')
@@ -502,7 +509,7 @@ test(
     assert.deepEqual(await session.call('release', release), released)
     assert.deepEqual(
       (await events()).slice(2).map(({ type }: { type: string }) => type),
-      ['task.claimed', 'task.released', 'task.claimed'],
+      ['task.claimed', 'task.renewed', 'task.released', 'task.claimed'],
     )
   },
 )
