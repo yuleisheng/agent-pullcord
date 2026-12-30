@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { parsePublicUrl } from '../config.ts'
+import { parseTaskJson } from '../task-json.ts'
 
 export const DEFAULT_URL = 'http://127.0.0.1:7337'
 
@@ -68,7 +69,7 @@ export class Client {
     }
     let data: unknown
     try {
-      data = JSON.parse(responseBody)
+      data = parseTaskJson(responseBody)
     } catch {
       throw new CliError('invalid_response', 'The hub did not return JSON.', response.status)
     }

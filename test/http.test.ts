@@ -954,6 +954,46 @@ function signedDelivery(
   })
 }
 
+test('webhook timestamps and dedupe IDs must be exact integers before any write', async (t) => {
+  const hub = await workingHub(t, 'integer-fields', [
+    { name: 'generic', provider: 'generic', queue: checkoutQueue, secret: primarySecret },
+    { name: 'github', provider: 'github', queue: checkoutQueue, secret: secondarySecret },
+  ])
+  const at = Date.now()
+  const generic = (timestamp: string) =>
+    signedDelivery(
+      hub,
+      'generic',
+      'generic',
+      primarySecret,
+      `{"timestamp":${timestamp},"dedupe_key":"test","title":"Test"}`,
+    )
+  const issue = (id: string) =>
+    signedDelivery(
+      hub,
+      'github',
+      'github',
+      secondarySecret,
+      `{"action":"opened","issue":{"id":${id},"title":"Test","created_at":"${new Date(at).toISOString()}"}}`,
+      { 'X-GitHub-Event': 'issues' },
+    )
+
+  await error(await generic(`${at}.00001`), 400, 'invalid_argument')
+  for (const id of ['1.00000000000000001', '1234567890123456789', '{"rawJSON":"1"}']) {
+    const response = await issue(id)
+    assert.equal(response.status, 400)
+    const body = await response.json()
+    assert.equal(body.code, 'invalid_argument')
+    assert.match(body.message, /long IDs as strings/)
+  }
+  assert.deepEqual(await ok(await hub.get('/tasks', watcher)), { tasks: [], cursor: 0 })
+  assert.deepEqual(await ok(await hub.get('/events?after=0', watcher)), { events: [], cursor: 0 })
+
+  assert.equal((await generic(`${at}.0`)).status, 202)
+  assert.equal((await issue('10e-1')).status, 202)
+  assert.equal((await ok(await hub.get('/tasks/2', watcher))).dedupe_key, 'issue:1')
+})
+
 function pagerDutyDelivery(
   hub: ReturnType<typeof client>,
   source: string,

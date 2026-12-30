@@ -1,5 +1,6 @@
 import { DatabaseSync, type SQLOutputValue } from 'node:sqlite'
 import { DEFAULT_LEASE_MS, MAX_LEASE_MS, MIN_LEASE_MS, StoreError } from './store-contract.ts'
+import { parseTaskJson } from './task-json.ts'
 
 export { DEFAULT_LEASE_MS, MAX_LEASE_MS, MIN_LEASE_MS, StoreError, type ErrorCode } from './store-contract.ts'
 
@@ -547,9 +548,9 @@ export class Store {
               `Request ID ${who.requestId} was already used for another write. Use a new request ID.`,
             )
           }
-          const response = JSON.parse(prior.response) as T
+          const response = parseTaskJson(prior.response) as T
           if (response && 'untrusted' in response && response.untrusted.payload === undefined) {
-            response.untrusted.payload = JSON.parse(this.#row(response.id).payload)
+            response.untrusted.payload = parseTaskJson(this.#row(response.id).payload)
           }
           return response
         }
@@ -813,7 +814,7 @@ function toSummary(row: SummaryRow): TaskSummary {
 }
 
 function toTask(row: Row): Task {
-  return { ...toSummary(row), untrusted: { title: row.title, payload: JSON.parse(row.payload) } }
+  return { ...toSummary(row), untrusted: { title: row.title, payload: parseTaskJson(row.payload) } }
 }
 
 function queuePredicate(queue: string): string {

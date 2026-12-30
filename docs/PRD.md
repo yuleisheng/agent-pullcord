@@ -124,7 +124,11 @@ Agent endpoints take `Authorization: Bearer <key>`. Task JSON uses snake_case fi
 
 The hub preserves embedded NUL (`\u0000` in JSON). Identifiers, queue selectors, memo keys, titles, results and reasons must be well-formed Unicode. An unpaired UTF-16 surrogate in one of these fields returns `400 invalid_argument` without a state change, receipt or event. Payloads, labels, memo values and log notes keep their JSON encoding.
 
-Existing databases need no migration. The hub reads the stored text without rewriting old events or receipts. It cannot distinguish a character already replaced with `�` from a literal `�`.
+HTTP, CLI and MCP return webhook numbers in `untrusted.payload` as written, including long integers and exponents such as `1e400`. Send long IDs as strings in Generic webhooks if a downstream JSON reader might round them. A body nested too deeply to preserve its numbers returns `400 invalid_argument` before any write.
+
+For actionable deliveries, the hub checks integer fields without rounding. Generic `timestamp` must be an integer in Unix milliseconds. GitHub `issue.id` and `workflow_run.id` must be positive safe integers. Malformed fields return `400 invalid_argument` before any write.
+
+Existing databases need no migration. The hub reads the stored text without rewriting old events or receipts. It cannot recover numbers already rounded or replaced with `null`, or distinguish a character already replaced with `�` from a literal `�`.
 
 - **Ingest:**
   - `POST /ingest/:source`: verifies the configured source's signature on the exact request bytes; it does not use agent keys. A supported delivery may create or cancel a task. A duplicate, ignored event, or resolution with no matching active task also answers `202 {}`. Unknown sources return `404 not_found`. Bad signatures and actionable events with a valid timestamp more than five minutes from the hub clock return `401 unauthorized`. Malformed signed payloads, including actionable events with a missing or malformed timestamp, return `400 invalid_argument`.

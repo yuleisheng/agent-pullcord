@@ -244,12 +244,54 @@ async function connectMcp(hub: Hub, auth: { Authorization: string }, origin = hu
   let id = 1
   return async (name: string, args: object) => {
     const response = await rpc({ id: ++id, method: 'tools/call', params: { name, arguments: args } })
-    const { result } = await ok<{
-      result: { isError: false; structuredContent: WireTask } | { isError: true; structuredContent: { code: string } }
-    }>(response)
-    return result
+    const raw = await response.text()
+    assert.equal(response.status, 200, raw)
+    const { result } = JSON.parse(raw) as {
+      result: { content: { text: string }[] } & (
+        { isError: false; structuredContent: WireTask } | { isError: true; structuredContent: { code: string } }
+      )
+    }
+    return { ...result, raw }
   }
 }
+
+test('signed webhook numbers survive claim, restart, replay, CLI and MCP', { timeout: 20_000 }, async (t) => {
+  const ws = workspace('numbers')
+  const samples =
+    '"samples":[1234567890123456789,1e400,1e-400,0.1234567890123456789,-0,42,-3.25,"1234567890123456789","1e400"]'
+  const body = `{"timestamp":${ws.now()},"dedupe_key":"numbers","title":"Numbers","nested":{${samples}}}`
+  const deliver = (hub: Hub) => hub.signed('safe', 'X-Pullcord-Signature', 'sha256=', providers[1].secret, body)
+  const claim = { queue: 'incidents/safe', request_id: 'claim-numbers' }
+  const check = (raw: string) => assert.ok(raw.includes(samples), raw)
+
+  const first = await listen(ws)
+  t.after(() => first.stop())
+  await ok(await deliver(first), 202)
+  const claimed = await first.post('/tasks/claim', claim)
+  assert.equal(claimed.status, 200)
+  check(await claimed.text())
+  assert.equal(await first.stop('SIGKILL'), 'SIGKILL')
+
+  const restarted = await listen(ws)
+  t.after(() => restarted.stop())
+  await ok(await deliver(restarted), 202)
+  check(await (await restarted.get('/tasks/1')).text())
+  check(await (await restarted.post('/tasks/claim', claim)).text())
+  assert.deepEqual(await restarted.events(2), { events: [], cursor: 2 })
+  check(
+    execFileSync(bin, ['--json', 'show', '1'], {
+      cwd: ws.cwd,
+      encoding: 'utf8',
+      timeout: 5_000,
+      env: { ...process.env, PULLCORD_URL: restarted.url, PULLCORD_KEY: watcher },
+    }),
+  )
+  const call = await connectMcp(restarted, { Authorization: `Bearer ${watcher}` })
+  const shown = await call('show', { id: 1 })
+  assert.equal(shown.isError, false, shown.raw)
+  check(shown.raw)
+  check(shown.content[0].text)
+})
 
 test(
   'packaged serve makes one task from concurrent signed PagerDuty retries and rejects a bad signature',
