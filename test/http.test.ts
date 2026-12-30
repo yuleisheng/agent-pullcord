@@ -119,6 +119,7 @@ async function error(response: Response, status: number, code: string) {
   const body = await response.json()
   assert.equal(body.code, code)
   assert.ok(body.message)
+  return body
 }
 
 async function ok(response: Response) {
@@ -589,6 +590,28 @@ test(
     )
   },
 )
+
+test('HTTP claims reject singular label without taking a task or recording a write', { timeout: 10_000 }, async (t) => {
+  const hub = await workingHub(t, 'claim-label')
+  const id = ingestTask(hub.store, checkoutQueue, 'low', 'manual', { urgency: 'low' })
+  const claim = (filter: object) => hub.post(claimPath, agentA, { request_id: 'retry', ...filter })
+  const queue = 'incidents/'
+  const label = { urgency: 'high' }
+  await error(await claim({ queue, labels: label }), 409, 'nothing_ready')
+
+  for (const filter of [
+    { queue, label },
+    { queue, label: null, labels: {} },
+    { id, label },
+  ]) {
+    const { message } = await error(await claim(filter), 400, 'invalid_argument')
+    assert.match(message, /\blabels\b/)
+  }
+  assert.equal((await ok(await hub.get(`/tasks/${id}`, reader))).state, 'ready')
+  assert.deepEqual(await ok(await hub.get('/events?after=1', watcher)), { events: [], cursor: 1 })
+  const claimed = await ok(await claim({ queue, labels: { urgency: 'low' } }))
+  assert.deepEqual([claimed.id, claimed.attempts, claimed.epoch], [id, 1, 1])
+})
 
 test(
   'HTTP claims filter labels, retry misses, and never reclaim expired manual tasks',
