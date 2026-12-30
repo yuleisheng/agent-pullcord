@@ -211,16 +211,22 @@ test('GitHub namespaces issue and workflow IDs and keeps one task identity acros
   assert.equal(retry.action === 'create' && retry.task.sourceUrl, undefined)
 })
 
+test('GitHub creates a task for a run that failed, timed out or could not start and ignores other conclusions', async () => {
+  const finished = (conclusion: string | null, clock = now) =>
+    github('workflow_run', { ...githubRun, workflow_run: { ...githubRun.workflow_run, conclusion } }, clock)
+  for (const conclusion of ['failure', 'timed_out', 'startup_failure']) {
+    const event = await finished(conclusion)
+    assert.equal(event.action === 'create' && event.task.dedupeKey, 'workflow_run:91073', conclusion)
+    await assert.rejects(finished(conclusion, now + 300_001), sourceError(401, 'unauthorized'), conclusion)
+  }
+  for (const conclusion of ['action_required', 'cancelled', 'neutral', 'skipped', 'stale', 'success', 'unlisted'])
+    assert.deepEqual(await finished(conclusion), { action: 'ignore' }, conclusion)
+  await assert.rejects(finished(null), sourceError(400, 'invalid_argument'))
+})
+
 test('GitHub ignores other actions and authenticates even an ignored event', async () => {
   assert.deepEqual(await github('issues', { ...githubIssue, action: 'closed' }), { action: 'ignore' })
   assert.deepEqual(await github('workflow_run', { ...githubRun, action: 'in_progress' }), { action: 'ignore' })
-  assert.deepEqual(
-    await github('workflow_run', {
-      ...githubRun,
-      workflow_run: { ...githubRun.workflow_run, conclusion: 'success' },
-    }),
-    { action: 'ignore' },
-  )
   const ping = { zen: 'Keep it logically awesome.', hook_id: 19 }
   assert.deepEqual(await github('ping', ping), { action: 'ignore' })
   const { body, headers } = signedGitHub('ping', ping)
