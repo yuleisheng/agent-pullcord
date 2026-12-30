@@ -695,7 +695,8 @@ test(
     await ok(await hub.generic('generic', generic.secret, 'first-task'), 202)
     const claimed = cli<WireTask>(['claim', 'demo/generic'], hub.url, agent.key)
     assert.deepEqual([claimed.state, claimed.dedupe_key, claimed.holder], ['claimed', 'first-task', 'agent:demo-agent'])
-    assert.equal(cli<WireTask>(['complete', String(claimed.id), 'verified'], hub.url, agent.key).state, 'completed')
+    const finish = ['complete', String(claimed.id), 'verified', '--epoch', String(claimed.epoch)]
+    assert.equal(cli<WireTask>(finish, hub.url, agent.key).state, 'completed')
 
     await ok(
       await hub.signed(

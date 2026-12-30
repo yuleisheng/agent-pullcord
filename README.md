@@ -46,12 +46,19 @@ JS
 unset DEMO_SOURCE_SECRET
 
 pullcord --json claim demo/local
-pullcord complete 1 'Demo verified'
 ```
 
-Use the returned task ID instead of `1` if you started with an existing database. `pullcord --help` lists the commands. `pullcord run <queue|id> -- <command>` leases and runs a command locally; a decimal selector is an exact task ID. If renewal loses the claim, `run` stops the command and does not settle the task.
+Use the `id` and `epoch` from that claim. For example, if both are `1`:
 
-If `claim` reports `network_error`, the hub may already have assigned a task. Repeat the same command with the same key and `--request-id <id>` from the error (`request_id` with `--json`). Omitting the ID starts a new claim and can take another task. A replay returns the original lease without extending it or saving its epoch locally. Pass that epoch on subsequent commands, for example `pullcord complete 5 'Demo verified' --epoch 1` if the reply says `id: 5` and `epoch: 1`.
+```sh
+pullcord complete 1 'Demo verified' --epoch 1
+```
+
+**Upgrading scripts:** `renew`, `complete`, `fail`, `release`, and `block` now require `--epoch` even on the first claim. Save the ID and epoch together for each attempt. Never substitute the latest epoch from `show` or another claim: the same agent can reclaim the task. The CLI no longer reads or writes local epoch files.
+
+`pullcord --help` lists the commands. `pullcord run <queue|id> -- <command>` leases and runs a command locally and handles the epoch itself. A decimal selector is an exact task ID. If renewal loses the claim, `run` stops the command and does not settle the task.
+
+If `claim` reports `network_error`, the hub may already have assigned a task. Repeat the same command with the same key and `--request-id <id>` from the error (`request_id` with `--json`). Omitting the ID starts a new claim and can take another task. A replay returns the original epoch and deadline without extending the lease.
 
 When retrying [other single task writes](docs/PRD.md#cli), reuse the request ID and, for holder commands, the epoch from the error. For `run`, check the task and any external effects before running the command again.
 

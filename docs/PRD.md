@@ -145,11 +145,13 @@ Existing databases need no migration. The hub reads the stored text without rewr
 
 ### CLI
 
-The CLI is `pullcord`. It reads `PULLCORD_URL` and `PULLCORD_KEY` from the environment. By default, it keeps a claim's epoch in a private file scoped to the URL, key, and task, so commands after `claim` take just the task ID. `--json` prints machine-readable output and errors; `events --follow` emits one JSON event per line in that mode.
+The CLI is `pullcord`. It reads `PULLCORD_URL` and `PULLCORD_KEY` from the environment. `--json` prints machine-readable output and errors; `events --follow` emits one JSON event per line in that mode.
+
+Holder commands require the task ID and `--epoch <n>` from the original `claim` for that attempt, even if the same agent claims the task again. The CLI does not cache epochs. A missing or invalid epoch fails locally with `invalid_argument`. A stale epoch on a new write returns `claim_lost` and changes nothing. `run` uses its own claim in memory.
 
 Commands that perform a single task write (`claim`, holder commands, `log`, `memo` with a value, `unblock`, `requeue`, and `cancel`) accept `--request-id <id>`. The CLI generates a fresh ID if omitted. On `network_error`, it reports the ID in the retry instructions and as `request_id` in the JSON error. Retry only the same write as the same agent with that ID. `run` does not accept this option or retry the external command.
 
-`claim --request-id` skips the local epoch file because the reply may refer to an older claim. Replaying a successful claim returns its original epoch and deadline without extending the lease. Use that epoch as `--epoch <n>` on `renew`, `complete`, `fail`, `release`, or `block`. These holder commands require `--epoch` with `--request-id` and otherwise use the saved epoch if omitted. A holder's `network_error` reports the original `epoch` alongside `request_id` so a retry never needs to look up a newer claim.
+Replaying a successful `claim` with `--request-id` returns its original epoch and deadline without extending the lease. A holder's `network_error` reports the original `epoch` alongside `request_id`. Reuse both when retrying that write.
 
 **Setup, for people:**
 - `pullcord init [--db <path>] [--keys <path>]`: initializes the database and prints a one-time admin key with all queues and actions. It will not replace an existing key file.
@@ -160,7 +162,7 @@ Commands that perform a single task write (`claim`, holder commands, `log`, `mem
 
 **Work, for agents:**
 - `pullcord claim <queue> [--label k=v] [--wait 30s] [--lease 15m]`: claims the match that has been ready longest and prints it.
-- `pullcord renew <id>`, `pullcord complete <id> ["result"]`, `pullcord fail <id> "reason" [--retry]`, `pullcord release <id>`, `pullcord block <id> "question"`.
+- `pullcord renew <id> --epoch <n> [--lease 15m]`, `pullcord complete <id> ["result"] --epoch <n>`, `pullcord fail <id> "reason" --epoch <n> [--retry]`, `pullcord release <id> --epoch <n>`, `pullcord block <id> "question" --epoch <n>`.
 - `pullcord run <queue|id> -- <command>`: claims a task and runs the command with `PULLCORD_TASK` set, renewing at a third of the lease. A decimal selector is an exact task ID instead of a queue. Exit 0 completes the task, and any other exit fails it. Ctrl-C stops the command before releasing the claim. If renewal loses the claim, stop the command without settling the task. On POSIX systems, the command runs in a separate process group with inherited standard streams and no controlling terminal. Stopping the command also stops workers still in that group. On Windows, shutdown covers the direct child. If the CLI cannot confirm shutdown, it leaves the claim to expire. Taken from Board's `tasks run`.
 - `pullcord log <id> "note"`, `pullcord memo <id> <key> [value]`.
 

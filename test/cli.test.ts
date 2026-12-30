@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { createHash, createHmac } from 'node:crypto'
 import { once } from 'node:events'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { createServer, request, type Server } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -205,24 +205,52 @@ test('a CLI claim retried after lost replies takes only the original task', { ti
   assert.deepEqual(success(await command.call(finish)), done)
 })
 
-test('a claim replay cannot release a lease or replace a newer saved epoch', { timeout: 10_000 }, async (t) => {
+test('a stale CLI invocation cannot write to a later claim by the same agent', { timeout: 15_000 }, async (t) => {
+  const server = await hub(t)
+  const queue = 'incidents/reclaim'
+  const task = server.seed(queue, 'task', 'safe')
+  const id = String(task)
+  const claim = ['claim', queue, '--lease', '10s']
+  const original = success(await server.call(claim))
+  server.setTime(clockStart + 10_000)
+  const current = success(await server.call(claim))
+  assert.deepEqual([original.id, original.epoch, current.id, current.epoch], [task, 1, task, 2])
+
+  const before = server.store.task(task)
+  const events = server.store.events()
+  for (const args of [
+    ['complete', id, 'stale result'],
+    ['renew', id, '--lease', '30s'],
+    ['fail', id, 'stale failure'],
+    ['release', id],
+    ['block', id, 'stale question'],
+  ]) {
+    assert.match(failure(await server.call(args), 'invalid_argument').message, /--epoch/)
+    failure(await server.call([...args, '--epoch', String(original.epoch)]), 'claim_lost')
+  }
+  assert.deepEqual(server.store.task(task), before)
+  assert.deepEqual(server.store.events(), events)
+  const done = success(await server.call(['complete', id, 'fresh result', '--epoch', String(current.epoch)]))
+  assert.deepEqual([done.state, done.result, done.epoch], ['completed', 'fresh result', 2])
+})
+
+test('claims and replays work without a writable state directory', { timeout: 10_000 }, async (t) => {
   const server = await hub(t)
   const queue = 'incidents/replay'
   const id = server.seed(queue, 'task', 'safe')
+  writeFileSync(join(server.dir, 'state'), 'not a directory')
   const claim = ['claim', queue, '--lease', '10s', '--request-id', 'original']
   const original = success(await server.call(claim))
-  const dir = directory(t)
-  writeFileSync(join(dir, 'state'), 'not a directory')
-  const replay = await cli(t, dir, server.url).call(claim)
+  assert.deepEqual(success(await server.call(claim)), original)
   assert.equal(server.store.task(id).state, 'claimed')
   assert.deepEqual(server.store.events({ after: 2 }), [])
-  assert.deepEqual(success(replay), original)
 
   server.setTime(clockStart + 10_000)
-  assert.equal(success(await server.call(['claim', queue])).epoch, 2)
+  const current = success(await server.call(['claim', queue]))
+  assert.equal(current.epoch, 2)
   assert.deepEqual(success(await server.call(claim)), original)
   failure(await server.call(['complete', String(id), 'old', '--epoch', String(original.epoch)]), 'claim_lost')
-  assert.equal(success(await server.call(['complete', String(id), 'new'])).epoch, 2)
+  assert.equal(success(await server.call(['complete', String(id), 'new', '--epoch', String(current.epoch)])).epoch, 2)
 })
 
 test('retrying an undelivered completion cannot use a later lease of the same key', { timeout: 10_000 }, async (t) => {
@@ -230,9 +258,9 @@ test('retrying an undelivered completion cannot use a later lease of the same ke
   const queue = 'incidents/undelivered'
   const id = server.seed(queue, 'task', 'safe')
   const command = await dropConnections(t, server, `/tasks/${id}/complete`, 'request')
-  assert.equal(success(await command.call(['claim', queue, '--lease', '10s'])).epoch, 1)
+  const claim = success(await command.call(['claim', queue, '--lease', '10s']))
   const args = ['complete', String(id), 'late']
-  const lost = failure(await command.call(args), 'network_error')
+  const lost = failure(await command.call([...args, '--epoch', String(claim.epoch)]), 'network_error')
   server.setTime(clockStart + 10_000)
   assert.equal(success(await command.call(['claim', queue])).epoch, 2)
   const before = server.store.events()
@@ -250,9 +278,9 @@ test('a renewal retry keeps the first deadline and appends no second event', { t
   const queue = 'incidents/renew'
   const id = server.seed(queue, 'task')
   const command = await dropConnections(t, server, `/tasks/${id}/renew`, 'gateway')
-  success(await command.call(['claim', queue, '--lease', '10s']))
+  const claim = success(await command.call(['claim', queue, '--lease', '10s']))
   const args = ['renew', String(id), '--lease', '30s']
-  const lost = failure(await command.call(args), 'network_error')
+  const lost = failure(await command.call([...args, '--epoch', String(claim.epoch)]), 'network_error')
   assert.ok(lost.request_id)
   assert.equal(lost.epoch, 1)
   server.setTime(clockStart + 1_000)
@@ -269,9 +297,9 @@ test('a lost release reply replays the original result after a new claim', { tim
   const queue = 'incidents/released'
   const id = server.seed(queue, 'task')
   const command = await dropConnections(t, server, `/tasks/${id}/release`, 'headers')
-  assert.equal(success(await command.call(['claim', queue])).epoch, 1)
+  const claim = success(await command.call(['claim', queue]))
   const args = ['release', String(id)]
-  const lost = failure(await command.call(args), 'network_error')
+  const lost = failure(await command.call([...args, '--epoch', String(claim.epoch)]), 'network_error')
   assert.equal(success(await command.call(['claim', queue])).epoch, 2)
   const replay = success(await command.call([...args, '--request-id', lost.request_id, '--epoch', String(lost.epoch)]))
   assert.deepEqual([replay.state, replay.epoch, replay.attempts], ['ready', 1, 0])
@@ -296,7 +324,7 @@ test('run does not repeat a command when its completion reply is lost', { timeou
 })
 
 test(
-  'a CLI claim races under the server fence and saves a private epoch for another invocation',
+  'racing CLI agents must supply the winning key and epoch without relying on local state',
   { timeout: 10_000 },
   async (t) => {
     const server = await hub(t)
@@ -325,16 +353,11 @@ test(
     assert.equal(claimed.id, task)
     assert.equal(claimed.lease_expires_at, clockStart + 10_000)
     failure(outcomes[loser], 'nothing_ready')
-    failure(await server.call(['complete', id], contenders[loser]), 'invalid_argument')
+    failure(await server.call(['complete', id], contenders[winner]), 'invalid_argument')
+    failure(await server.call(['complete', id, '--epoch', String(claimed.epoch)], contenders[loser]), 'claim_lost')
     failure(await server.call(['tasks'], 'cc'.repeat(32)), 'unauthorized')
 
-    const cache = join(server.dir, 'state', 'pullcord')
-    const names = readdirSync(cache)
-    assert.equal(names.length, 1)
-    assert.equal(statSync(cache).mode & 0o777, 0o700)
-    assert.equal(statSync(join(cache, names[0])).mode & 0o777, 0o600)
-    assert.equal(readFileSync(join(cache, names[0]), 'utf8').trim(), '1')
-    assert.ok(!names[0].includes(contenders[winner]))
+    assert.equal(existsSync(join(server.dir, 'state')), false)
     const listed = success(await server.call(['tasks', '--queue', queue, '--state', 'claimed']))
     assert.deepEqual(
       listed.tasks.map(({ id }: { id: number }) => id),
@@ -344,11 +367,16 @@ test(
     assert.deepEqual(detail.untrusted, { title: 'Outside text', payload: null })
 
     server.setTime(clockStart + 10_000)
-    assert.equal(success(await server.call(claimArgs, contenders[loser])).epoch, 2)
-    failure(await server.call(['complete', id, 'stale result'], contenders[winner]), 'claim_lost')
-    const renewed = success(await server.call(['renew', id, '--lease', '2m'], contenders[loser]))
+    const current = success(await server.call(claimArgs, contenders[loser]))
+    assert.equal(current.epoch, 2)
+    failure(
+      await server.call(['complete', id, 'stale result', '--epoch', String(claimed.epoch)], contenders[winner]),
+      'claim_lost',
+    )
+    const epoch = String(current.epoch)
+    const renewed = success(await server.call(['renew', id, '--lease', '2m', '--epoch', epoch], contenders[loser]))
     assert.equal(renewed.lease_expires_at, clockStart + 130_000)
-    const completed = success(await server.call(['complete', id, 'fresh result'], contenders[loser]))
+    const completed = success(await server.call(['complete', id, 'fresh result', '--epoch', epoch], contenders[loser]))
     assert.deepEqual([completed.state, completed.result, completed.epoch], ['completed', 'fresh result', 2])
   },
 )
@@ -357,15 +385,12 @@ test('release, retry and block pass their distinct holder operations to the serv
   const server = await hub(t)
   const queue = 'incidents/work'
   const id = String(server.seed(queue, 'task'))
-  const claim = () => server.call(['claim', queue])
-  success(await claim())
-  const released = success(await server.call(['release', id]))
+  const claim = async () => String(success(await server.call(['claim', queue])).epoch)
+  const released = success(await server.call(['release', id, '--epoch', await claim()]))
   assert.deepEqual([released.state, released.attempts], ['ready', 0])
-  success(await claim())
-  const failed = success(await server.call(['fail', id, 'retriable', '--retry']))
+  const failed = success(await server.call(['fail', id, 'retriable', '--retry', '--epoch', await claim()]))
   assert.deepEqual([failed.state, failed.attempts, failed.reason], ['ready', 1, 'retriable'])
-  success(await claim())
-  const blocked = success(await server.call(['block', id, 'Proceed without a backup?']))
+  const blocked = success(await server.call(['block', id, 'Proceed without a backup?', '--epoch', await claim()]))
   assert.deepEqual([blocked.state, blocked.attempts, blocked.reason], ['blocked', 1, 'Proceed without a backup?'])
 })
 
@@ -596,20 +621,20 @@ test(
     assert.deepEqual(success(await server.call(['memo', id, 'note', 'free text'])), { value: 'free text' })
     failure(await server.call(['memo', id, 'constructor']), 'not_found')
 
-    success(await server.call(['claim', queue]))
-    success(await server.call(['block', id, 'Needs approval']))
+    const original = success(await server.call(['claim', queue]))
+    success(await server.call(['block', id, 'Needs approval', '--epoch', String(original.epoch)]))
     failure(await server.call(['unblock', id]), 'forbidden')
     assert.equal(success(await server.call(['unblock', id], second)).state, 'ready')
     success(await server.call(['claim', queue, '--lease', '10s']))
     server.setTime(clockStart + 10_000)
     assert.equal(success(await server.call(['requeue', id], second)).state, 'ready')
-    success(await server.call(['claim', queue]))
+    const current = success(await server.call(['claim', queue]))
     failure(await server.call(['cancel', outside, 'out of scope'], second), 'not_found')
     assert.equal(
       success(await server.call(['cancel', id, 'No longer needed', '--json'], second)).reason,
       'No longer needed',
     )
-    failure(await server.call(['complete', id]), 'claim_lost')
+    failure(await server.call(['complete', id, '--epoch', String(current.epoch)]), 'claim_lost')
   },
 )
 

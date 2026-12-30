@@ -1,7 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto'
-import { lstatSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
-import { isAbsolute, join } from 'node:path'
+import { randomUUID } from 'node:crypto'
 import { parsePublicUrl } from '../config.ts'
 
 export const DEFAULT_URL = 'http://127.0.0.1:7337'
@@ -105,59 +102,10 @@ export class Client {
     if (!Number.isSafeInteger(task?.id) || task.id < 1 || !Number.isSafeInteger(task.epoch) || task.epoch < 1) {
       throw new CliError('invalid_response', 'The hub returned no valid task ID and epoch for the claim.')
     }
-    if (options.request_id !== undefined) return task
-    try {
-      const file = this.#claimFile(task.id)
-      const temporary = `${file}.${randomUUID()}`
-      try {
-        writeFileSync(temporary, `${task.epoch}\n`, { mode: 0o600, flag: 'wx' })
-        renameSync(temporary, file)
-      } finally {
-        rmSync(temporary, { force: true })
-      }
-    } catch (error) {
-      await this.holder('release', task).catch(() => {})
-      throw error
-    }
     return task
-  }
-
-  savedClaim(id: number): Claim {
-    if (!this.#key) throw new CliError('unauthorized', 'Set PULLCORD_KEY to a valid agent key.')
-    try {
-      const file = this.#claimFile(id)
-      const stat = lstatSync(file)
-      if (!stat.isFile() || stat.mode & 0o077 || (process.getuid && stat.uid !== process.getuid())) {
-        invalid('The saved claim file must be a private file owned by you.')
-      }
-      const epoch = Number(readFileSync(file, 'utf8'))
-      if (!Number.isSafeInteger(epoch) || epoch < 1) invalid(`The saved epoch for task ${id} is invalid.`)
-      return { id, epoch }
-    } catch (error) {
-      if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
-        invalid(`No epoch is saved for task ${id} with this hub and key. Pass --epoch from the original claim.`)
-      }
-      throw error
-    }
   }
 
   holder<T>(action: string, claim: Claim, body: WriteBody = {}, signal?: AbortSignal): Promise<T> {
     return this.write<T>(`tasks/${claim.id}/${action}`, { ...body, epoch: claim.epoch }, signal)
-  }
-
-  #claimFile(id: number): string {
-    const xdg = process.env.XDG_STATE_HOME
-    const dir = join(xdg && isAbsolute(xdg) ? xdg : join(homedir(), '.local', 'state'), 'pullcord')
-    mkdirSync(dir, { recursive: true, mode: 0o700 })
-    const stat = lstatSync(dir)
-    if (!stat.isDirectory() || stat.mode & 0o077 || (process.getuid && stat.uid !== process.getuid())) {
-      invalid('The pullcord state directory must be private and owned by you.')
-    }
-    const scope = createHash('sha256')
-      .update(this.#url.href)
-      .update('\0')
-      .update(this.#key ?? '')
-      .digest('hex')
-    return join(dir, `${scope}-${id}.epoch`)
   }
 }
