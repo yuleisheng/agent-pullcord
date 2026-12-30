@@ -2,16 +2,20 @@
 
 A headless, self-hosted hub that turns signed webhooks into tasks for coding agents. Agents can work over HTTP, Streamable HTTP MCP, or the `pullcord` CLI. The hub accepts claim-scoped writes only from the current lease holder.
 
-## Install from a checkout
+## Install
 
-Use Node 22.18 or later, but not Node 23. The examples in this README are for `main`. npm has an older build with the same version number, 1.0.0, whose CLI rejects `--epoch` and `--request-id`. If you run that build or an older checkout, read [Upgrade from npm 1.0.0](#upgrade-from-npm-100) before you install.
+Use Node 22.18 or later, but not Node 23. If you already run 1.0.0, from npm or a checkout, read [Upgrade from 1.0.0](#upgrade-from-100) first.
 
-In the source checkout, build and install the same tarball used by the acceptance checks:
+```sh
+npm install --global agent-pullcord
+```
+
+To install from a source checkout instead, build the same tarball used by the acceptance checks:
 
 ```sh
 npm ci
 npm pack
-npm install --global ./agent-pullcord-1.0.0.tgz
+npm install --global ./agent-pullcord-2.0.0.tgz
 ```
 
 ## Claim your first task without a provider account
@@ -64,12 +68,15 @@ If `claim` reports `network_error`, the hub may already have assigned a task. Re
 
 When retrying [other single task writes](docs/PRD.md#cli), reuse the request ID and, for holder commands, the epoch from the error. For `run`, check the task and any external effects before running the command again.
 
-## Upgrade from npm 1.0.0
+## Upgrade from 1.0.0
 
-npm has nothing newer, so the upgrade is an [install from a checkout](#install-from-a-checkout). Read both points below before you run it: it replaces the CLI and the hub together, and a running hub changes when you restart `serve`. Both builds report version 1.0.0, but only the newer `pullcord --help` lists `--epoch`. `npm update --global` brings the old build back.
+One install replaces the CLI and the hub together, and a running hub changes when you restart `serve`. Your database, keys, and sources carry over. Read these points before you install:
 
-- Before you install on the hub's machine, move clients that read payloads from a task list to `show` or `GET /tasks/:id`, which return the payload in both versions. The newer hub leaves it out of `GET /tasks`, the MCP `list` tool, and `tasks` from any CLI version.
-- Let open claims finish, then update the CLI and your scripts together. 1.0.0 keeps epochs in a local file, which the newer CLI neither reads nor writes. Save the `epoch` that the original `claim` prints and pass it as `--epoch` to `renew`, `complete`, `fail`, `release`, and `block`.
+- Before you install on the hub's machine, move clients that read payloads from a task list to `show` or `GET /tasks/:id`, which return the payload in both versions. The 2.0.0 hub leaves it out of `GET /tasks`, the MCP `list` tool, and `tasks` from any CLI version.
+- Let open claims finish, then update the CLI and your scripts together. 1.0.0 keeps epochs in a local file, which 2.0.0 neither reads nor writes. Save the `epoch` that the original `claim` prints and pass it as `--epoch` to `renew`, `complete`, `fail`, `release`, and `block`.
+- A command started by `pullcord run` needs `--epoch` for these too. Read `epoch` from the JSON in `PULLCORD_TASK`. Without it, a command that calls `block` and then exits 0 leaves the task completed instead of blocked.
+- In 2.0.0, `pullcord run` blocks a task whose command cannot start; 1.0.0 failed it. The task then waits for `unblock`. A key created with `--can` needs `block` for this: add it to that agent's `can` list in the key file, then restart `serve`.
+- The 2.0.0 hub answers `400` to two kinds of request that 1.0.0 accepted. Remove `label` from claim bodies; 1.0.0 ignored it. Do not cut a title, dedupe key, result, or reason in the middle of an emoji, as JavaScript's `slice` can.
 
 ## Connect a source or an agent
 

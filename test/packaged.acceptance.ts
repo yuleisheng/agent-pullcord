@@ -14,6 +14,7 @@ import { AGENTS, checkInvariants, MEMO_KEY, Model, operation, type Call, type Ou
 const root = mkdtempSync(join(tmpdir(), 'pullcord-packaged-'))
 const installed = join(root, 'installed')
 const bin = join(installed, 'node_modules', '.bin', 'pullcord')
+const { version } = JSON.parse(readFileSync('package.json', 'utf8')) as { version: string }
 const initialTime = 1_730_000_000_000
 const watcher = 'fa'.repeat(32)
 const keys = Array.from({ length: 20 }, (_, i) => (i + 1).toString(16).padStart(64, '0'))
@@ -237,7 +238,8 @@ async function connectMcp(hub: Hub, auth: { Authorization: string }, origin = hu
   })
   const session = init.headers.get('MCP-Session-Id')
   assert.ok(session)
-  const { result } = await ok<{ result: { protocolVersion: string } }>(init)
+  const { result } = await ok<{ result: { protocolVersion: string; serverInfo: object } }>(init)
+  assert.deepEqual(result.serverInfo, { name: 'agent-pullcord', version })
   Object.assign(headers, { 'MCP-Session-Id': session, 'MCP-Protocol-Version': result.protocolVersion })
   assert.equal((await rpc({ method: 'notifications/initialized' })).status, 202)
 
