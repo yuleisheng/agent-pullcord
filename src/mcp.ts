@@ -43,7 +43,12 @@ const tools = [
     },
     ['queue'],
   ),
-  tool('renew', 'Extend the lease on a task you claimed.', { id, epoch, lease, request_id }, ['id', 'epoch']),
+  tool(
+    'renew',
+    'Renew your claim. Omit lease to keep at least 15 minutes remaining. Setting it can shorten the lease.',
+    { id, epoch, lease, request_id },
+    ['id', 'epoch'],
+  ),
   tool(
     'complete',
     'Finish a task you claimed, optionally recording a result.',

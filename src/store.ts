@@ -325,11 +325,15 @@ export class Store {
     })
   }
 
-  /** Extends the holder's lease to `leaseMs` from now. */
+  /** Sets the deadline to `leaseMs` from now. With no duration, keeps at least the default lease remaining. */
   renew(id: number, who: Holder & { leaseMs?: number }): Task {
     const leaseMs = checkLease(who.leaseMs)
-    return this.#writeHolder('renew', id, { leaseMs }, who, (row, now) => {
-      return toTask(this.#move(row, 'task.renewed', 'claimed', who, now, { lease_expires_at: now + leaseMs }))
+    const extendOnly = who.leaseMs === undefined
+    const args = leaseMs === DEFAULT_LEASE_MS ? { leaseMs, extendOnly } : { leaseMs }
+    return this.#writeHolder('renew', id, args, who, (row, now) => {
+      const requested = now + leaseMs
+      const deadline = extendOnly ? Math.max(row.lease_expires_at!, requested) : requested
+      return toTask(this.#move(row, 'task.renewed', 'claimed', who, now, { lease_expires_at: deadline }))
     })
   }
 
@@ -533,7 +537,11 @@ export class Store {
           .prepare('SELECT write, response FROM requests WHERE actor = ? AND request_id = ?')
           .get(who.actor, who.requestId) as { write: string; response: string } | undefined
         if (prior) {
-          if (prior.write !== write) {
+          const legacyRenewal =
+            op === 'renew' &&
+            args.extendOnly !== undefined &&
+            prior.write === JSON.stringify({ op, taskId, ...args, extendOnly: undefined })
+          if (prior.write !== write && !legacyRenewal) {
             throw new StoreError(
               'request_id_reused',
               `Request ID ${who.requestId} was already used for another write. Use a new request ID.`,

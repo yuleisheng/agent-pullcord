@@ -4,13 +4,15 @@ import type { Task, TaskEvent, TaskState } from '../src/store.ts'
 
 export const AGENTS = ['agent:worker-0', 'agent:worker-1', 'agent:worker-2']
 const KEYS = 4
+const DEFAULT_LEASE_MS = 15 * 60_000
 const TERMINAL = new Set<TaskState>(['completed', 'failed', 'canceled'])
 const memoValue = fc.constantFrom(null, false, true, 'reviewed')
 
 type Op =
   | { t: 'ingest'; key: number; retry: 'safe' | 'manual'; max: number }
   | { t: 'claim'; agent: number; lease: number }
-  | { t: 'renew' | 'complete' | 'release' | 'block'; agent: number; key: number; stale: boolean }
+  | { t: 'renew'; agent: number; key: number; stale: boolean; lease: number | undefined }
+  | { t: 'complete' | 'release' | 'block'; agent: number; key: number; stale: boolean }
   | { t: 'fail'; agent: number; key: number; stale: boolean; retry: boolean }
   | { t: 'unblock' | 'requeue' | 'cancel'; key: number }
   | { t: 'log'; agent: number; key: number }
@@ -22,8 +24,8 @@ type Op =
 
 const agent = fc.integer({ min: 0, max: AGENTS.length - 1 })
 const key = fc.integer({ min: 0, max: KEYS - 1 })
-const held = (t: 'renew' | 'complete' | 'release' | 'block') =>
-  fc.record({ t: fc.constant(t), agent, key, stale: fc.boolean() })
+const claimLease = fc.oneof({ weight: 3, arbitrary: fc.integer({ min: 10_000, max: 50_000 }) }, fc.constant(1_800_000))
+const held = (t: 'complete' | 'release' | 'block') => fc.record({ t: fc.constant(t), agent, key, stale: fc.boolean() })
 export const operation: fc.Arbitrary<Op> = fc.oneof(
   fc.record({
     t: fc.constant('ingest' as const),
@@ -31,11 +33,14 @@ export const operation: fc.Arbitrary<Op> = fc.oneof(
     retry: fc.constantFrom('safe' as const, 'manual' as const),
     max: fc.integer({ min: 1, max: 3 }),
   }),
-  {
-    arbitrary: fc.record({ t: fc.constant('claim' as const), agent, lease: fc.integer({ min: 10_000, max: 50_000 }) }),
-    weight: 3,
-  },
-  held('renew'),
+  { arbitrary: fc.record({ t: fc.constant('claim' as const), agent, lease: claimLease }), weight: 3 },
+  fc.record({
+    t: fc.constant('renew' as const),
+    agent,
+    key,
+    stale: fc.boolean(),
+    lease: fc.constantFrom(undefined, 30_000, DEFAULT_LEASE_MS),
+  }),
   held('complete'),
   held('release'),
   held('block'),
@@ -54,7 +59,7 @@ export interface Call {
   actor: string
   id: number
   epoch: number
-  lease: number
+  lease: number | undefined
   retry: boolean
   requestId: string
   text: string
@@ -113,7 +118,7 @@ function changeOneField(call: Call, leaseUnit: number): Call {
   switch (call.t) {
     case 'claim':
     case 'renew':
-      return { ...call, lease: call.lease + leaseUnit }
+      return { ...call, lease: call.lease === undefined ? DEFAULT_LEASE_MS : call.lease + leaseUnit }
     case 'fail':
       return { ...call, retry: !call.retry }
     case 'complete':
@@ -167,7 +172,7 @@ export class Model {
       actor,
       id,
       epoch: 'stale' in step && step.stale ? (remembered > 1 ? remembered - 1 : 2) : remembered,
-      lease: 'lease' in step ? Math.floor(step.lease / leaseUnit) * leaseUnit : 30_000,
+      lease: 'lease' in step && step.lease !== undefined ? Math.floor(step.lease / leaseUnit) * leaseUnit : undefined,
       retry: 'retry' in step && step.retry,
       value: 'value' in step ? step.value : null,
     })
@@ -229,7 +234,7 @@ export class Model {
         holder: call.actor,
         epoch: task.epoch + 1,
         attempts: task.attempts + 1,
-        lease: now + call.lease,
+        lease: now + (call.lease ?? DEFAULT_LEASE_MS),
         readyAt: null,
       })
       return this.#ok(index + 1)
@@ -261,7 +266,8 @@ export class Model {
       return { code: 'claim_lost' }
     switch (call.t) {
       case 'renew':
-        task.lease = now + call.lease
+        if (call.lease !== undefined) task.lease = now + call.lease
+        else if (task.lease! - now < DEFAULT_LEASE_MS) task.lease = now + DEFAULT_LEASE_MS
         break
       case 'complete':
         end('completed')
