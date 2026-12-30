@@ -2,6 +2,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { constants } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 import { DEFAULT_LEASE_MS } from '../store-contract.ts'
+import { stringifyTaskJson } from '../task-json.ts'
 import { CliError, type ClaimSelector, type Client } from './client.ts'
 
 type Exit = { code: number; reason?: string }
@@ -92,7 +93,7 @@ export async function run(client: Client, selector: ClaimSelector, command: stri
       try {
         child = spawn(command[0], command.slice(1), {
           detached: useProcessGroup,
-          env: { ...process.env, PULLCORD_TASK: JSON.stringify(task) },
+          env: { ...process.env, PULLCORD_TASK: stringifyTaskJson(task) },
           stdio: [0, json ? 2 : 1, 2],
         })
       } catch (error) {

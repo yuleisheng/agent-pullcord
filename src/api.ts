@@ -3,6 +3,7 @@ import { createMcp } from './mcp.ts'
 import { SourceError, verifySourceDelivery } from './sources/index.ts'
 import { MAX_LEASE_MS, MIN_LEASE_MS, StoreError, type ErrorCode } from './store-contract.ts'
 import type { Labels, Store, Task, TaskEvent, TaskState, TaskSummary, Writer } from './store.ts'
+import { stringifyTaskJson } from './task-json.ts'
 
 type TaskStore = Pick<
   Store,
@@ -384,9 +385,9 @@ async function otherWrite(store: TaskStore, agent: Agent, action: OtherWrite, pa
 }
 
 function json(body: unknown, status = 200, bearerChallenge = status === 401): Response {
-  const headers = new Headers({ 'Cache-Control': 'no-store' })
+  const headers = new Headers({ 'Cache-Control': 'no-store', 'Content-Type': 'application/json' })
   if (bearerChallenge) headers.set('WWW-Authenticate', 'Bearer')
-  return Response.json(body, { status, headers })
+  return new Response(stringifyTaskJson(body), { status, headers })
 }
 
 function createIngest(store: TaskStore, config: unknown) {

@@ -1,5 +1,5 @@
 import { MAX_LEASE_MS, MIN_LEASE_MS } from './store-contract.ts'
-import { parseTaskJson } from './task-json.ts'
+import { parseTaskJson, stringifyTaskJson } from './task-json.ts'
 
 const VERSIONS = ['2025-11-25', '2025-06-18']
 const SESSION_ID = 'MCP-Session-Id'
@@ -106,14 +106,14 @@ function sessionNotFound(id: RpcId) {
 }
 
 function rpcResult(id: RpcId, result: object, sessionId?: string): Response {
-  const headers = new Headers(CACHE_HEADERS)
+  const headers = new Headers({ ...CACHE_HEADERS, 'Content-Type': 'application/json' })
   if (sessionId) headers.set(SESSION_ID, sessionId)
-  return Response.json({ jsonrpc: '2.0', id, result }, { headers })
+  return new Response(stringifyTaskJson({ jsonrpc: '2.0', id, result }), { headers })
 }
 
 function toolResult(data: unknown, isError = false) {
   return {
-    content: [{ type: 'text', text: JSON.stringify(data) }],
+    content: [{ type: 'text', text: stringifyTaskJson(data) }],
     structuredContent: data,
     isError,
   }

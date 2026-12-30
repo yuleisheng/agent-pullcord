@@ -3,6 +3,7 @@ import { constants } from 'node:os'
 import { setTimeout as delay } from 'node:timers/promises'
 import { parseArgs, type ParseArgsOptionsConfig } from 'node:util'
 import { StoreError } from '../store-contract.ts'
+import { stringifyTaskJson } from '../task-json.ts'
 import { CliError, Client, invalid } from './client.ts'
 import { run } from './run.ts'
 
@@ -81,7 +82,7 @@ function labels(entries: string[] | undefined): Record<string, string> | undefin
 
 function output(value: unknown, json: boolean): Promise<void> {
   return new Promise((resolve, reject) => {
-    process.stdout.write(`${JSON.stringify(value, undefined, json ? undefined : 2)}\n`, (error) =>
+    process.stdout.write(`${stringifyTaskJson(value, json ? undefined : 2)}\n`, (error) =>
       error ? reject(error) : resolve(),
     )
   })

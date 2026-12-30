@@ -966,7 +966,7 @@ test('webhook timestamps and dedupe IDs must be exact integers before any write'
       'generic',
       'generic',
       primarySecret,
-      `{"timestamp":${timestamp},"dedupe_key":"test","title":"Test"}`,
+      `{"timestamp":${timestamp},"dedupe_key":"test","title":"Test","data":[1234567890123456789,1e400]}`,
     )
   const issue = (id: string) =>
     signedDelivery(
@@ -990,6 +990,7 @@ test('webhook timestamps and dedupe IDs must be exact integers before any write'
   assert.deepEqual(await ok(await hub.get('/events?after=0', watcher)), { events: [], cursor: 0 })
 
   assert.equal((await generic(`${at}.0`)).status, 202)
+  assert.match(await (await hub.get('/tasks/1', watcher)).text(), /"data":\[1234567890123456789,1e400\]/)
   assert.equal((await issue('10e-1')).status, 202)
   assert.equal((await ok(await hub.get('/tasks/2', watcher))).dedupe_key, 'issue:1')
 })
