@@ -118,6 +118,40 @@ test('queue claims stop at the first match and read only its payload, and lists 
   assert.deepEqual(reads.payload, new Set())
 })
 
+test('only an explicit renewal can shorten a long lease, even when it asks for 15 minutes', () => {
+  const { id } = store.ingest(incident('P1'), source).task
+  const { epoch, leaseExpiresAt } = store.claim({ id, leaseMs: 3_600_000 }, A)!
+  now += 1_000
+  const early = { ...A, epoch, requestId: 'early' }
+  const kept = store.renew(id, early)
+  assert.equal(kept.leaseExpiresAt, leaseExpiresAt)
+  assert.equal(
+    code(() => store.renew(id, { ...early, leaseMs: 900_000 })),
+    'request_id_reused',
+  )
+
+  const reset = { ...A, epoch, requestId: 'reset' }
+  const shortened = store.renew(id, { ...reset, leaseMs: 900_000 })
+  assert.equal(shortened.leaseExpiresAt, now + 900_000)
+  assert.equal(
+    code(() => store.renew(id, reset)),
+    'request_id_reused',
+  )
+
+  store.close()
+  now += 1_000
+  store = openStore({ path, clock: () => now })
+  assert.deepEqual(store.renew(id, early), kept)
+  assert.deepEqual(store.task(id), { ...shortened, memos: {} })
+  assert.deepEqual(
+    store.events({ after: 2 }).map(({ type, requestId, data }) => [type, requestId, data]),
+    [
+      ['task.renewed', 'early', { epoch, leaseExpiresAt }],
+      ['task.renewed', 'reset', { epoch, leaseExpiresAt: shortened.leaseExpiresAt }],
+    ],
+  )
+})
+
 test('a holder write succeeds until its lease ends and fails from that moment', () => {
   const id = store.ingest(incident('P1', { retry: 'safe' }), source).task.id
   const filter = { queue: 'incidents/checkout', leaseMs: 10_000 }
@@ -125,11 +159,15 @@ test('a holder write succeeds until its lease ends and fails from that moment', 
   const claimed = store.claim(filter, claimant)!
 
   now += 9_999
-  const renewal = { ...A, epoch: claimed.epoch, leaseMs: 10_000, requestId: 'renew' }
+  const renewal = { ...A, epoch: claimed.epoch, requestId: 'renew' }
   const renewed = store.renew(id, renewal)
-  assert.equal(renewed.leaseExpiresAt, now + 10_000)
+  assert.equal(renewed.leaseExpiresAt, now + 900_000)
   const before = store.events().length
-  now += 10_000
+  now += 900_000
+  assert.equal(
+    code(() => store.renew(id, { ...renewal, requestId: 'late' })),
+    'claim_lost',
+  )
   assert.equal(
     code(() => store.complete(id, { ...A, epoch: claimed.epoch, result: 'done' })),
     'claim_lost',
@@ -363,13 +401,22 @@ test('a long task replays every write from compact and legacy receipts after res
   const db = new DatabaseSync(path)
   const bytes = db.prepare('SELECT sum(length(CAST(response AS BLOB))) AS bytes FROM requests').get()!.bytes
   const legacy = db
-    .prepare("UPDATE requests SET response = ? WHERE request_id = 'renew-0'")
-    .run(JSON.stringify(renewals[0]))
+    .prepare("UPDATE requests SET write = ?, response = ? WHERE request_id = 'renew-0'")
+    .run(
+      JSON.stringify({ op: 'renew', taskId: id, epoch: claimed.epoch, leaseMs: 900_000 }),
+      JSON.stringify(renewals[0]),
+    )
   db.close()
   assert.equal(legacy.changes, 1)
   assert.ok(Number(bytes) < payload.body.length, `${bytes} bytes of receipts should fit in less than one payload`)
 
   store = openStore({ path, clock: () => now })
+  const first = { ...holder, requestId: 'renew-0' }
+  assert.deepEqual(store.renew(id, { ...first, leaseMs: 900_000 }), renewals[0])
+  assert.equal(
+    code(() => store.renew(id, { ...first, leaseMs: 10_000 })),
+    'request_id_reused',
+  )
   replay()
 })
 

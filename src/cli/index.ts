@@ -21,6 +21,7 @@ Setup:
 Work:
   claim <queue> [--label k=v] [--wait 30s] [--lease 15m]
   renew <id> --epoch <n> [--lease 15m]
+    Omit --lease to keep at least 15 minutes remaining. Setting it can shorten the lease.
   complete <id> [result] --epoch <n> | fail <id> <reason> --epoch <n> [--retry]
   release <id> --epoch <n> | block <id> <question> --epoch <n>
   run <queue|id> -- <command> [args...]

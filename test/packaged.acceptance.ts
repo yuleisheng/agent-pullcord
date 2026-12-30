@@ -532,7 +532,7 @@ const modelSources = [providers[1], providers[2]].map((source) => ({ ...source, 
 
 async function send(hub: Hub, call: Call): Promise<Outcome> {
   const { t, id, epoch, retry, text, value } = call
-  const lease = call.lease / 1000
+  const lease = call.lease === undefined ? undefined : call.lease / 1000
   const body = {
     claim: { queue: modelQueue, lease },
     renew: { epoch, lease },

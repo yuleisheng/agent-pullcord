@@ -80,7 +80,7 @@ A **memo** is keyed by (`task_id`, `key`) and holds a JSON value.
 | --- | --- | --- | --- |
 | (none) | ingest | `ready` | a verified source |
 | `ready` | claim | `claimed` (epoch + 1, attempts + 1) | an agent with the queue's claim scope |
-| `claimed` | renew | `claimed` (lease extended) | the holder, with the current epoch |
+| `claimed` | renew | `claimed` (deadline kept or extended by default) | the holder, with the current epoch |
 | `claimed` | complete | `completed` | the holder, with the current epoch |
 | `claimed` | release | `ready` (attempts − 1) | the holder, with the current epoch |
 | `claimed` | fail, retryable, attempts < max | `ready` | the holder, with the current epoch |
@@ -139,6 +139,8 @@ Existing databases need no migration. The hub reads the stored text without rewr
   - To claim only one task, send `{ request_id, id, wait?, lease? }` to the same endpoint with a positive integer `id` and no `queue` or `labels`. The same claim grant and lease rules apply; `read` is not required. Missing and out-of-scope IDs both return `404 not_found`. An in-scope task that is not ready returns `409 nothing_ready` after any wait; the server never substitutes another task.
   - A top-level `label` field in either claim body returns `400 invalid_argument` without a state change, receipt, or event. Use `labels` to filter a queue claim.
   - `POST /tasks/:id/renew`, `/complete`, `/fail`, `/release`, `/block` also take the `epoch` returned by claim. The actor comes from the key, not the body; missing and out-of-scope IDs both return `404 not_found`. `renew` accepts optional `lease`; `complete` accepts an optional string `result`; `fail` and `block` require a string `reason`; `fail` accepts optional boolean `retry` (default false). On claim and renew, `lease` is in whole seconds and uses the lifecycle bounds and default.
+  - Without `lease`, `renew` takes the later of the current deadline and 15 minutes from the hub's current time. An explicit `lease` sets the deadline that many seconds from now, even if earlier. Each successful renewal appends one `task.renewed` event, even when the deadline stays the same.
+  - To replay a renewal without another event, reuse the original `request_id` and supply the same `lease` or omit it again. Omitting `lease` and sending `lease: 900` are different renewals. Older receipts that recorded both as 900 seconds still replay for either form.
 - **Other task writes** do not require a claim or epoch. Missing and out-of-scope IDs both return `404 not_found`.
   - `POST /tasks/:id/log` with `{ request_id, text }`: appends a non-empty note and returns the event. Requires `log`. Only keys with the `*` queue grant and `events` action receive `seq` in the response.
   - `POST /tasks/:id/memo` with `{ request_id, key, value }`: first write wins; returns `{ value }` with the stored JSON value, including `null`. Numbers anywhere within `value` must be finite. A non-finite number returns `400 invalid_argument` without storing a value, request receipt, or event. Requires `memo`. To read without writing, use the `memos` in `GET /tasks/:id` with `read`.
