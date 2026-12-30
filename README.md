@@ -4,7 +4,7 @@ A headless, self-hosted hub that turns signed webhooks into tasks for coding age
 
 ## Install from a checkout
 
-Use Node 22.18 or later. The examples in this README are for `main`. npm has an older build with the same version number, 1.0.0, whose CLI rejects `--epoch` and `--request-id`. If you run that build or an older checkout, read [Upgrade from npm 1.0.0](#upgrade-from-npm-100) before you install.
+Use Node 22.18 or later, but not Node 23. The examples in this README are for `main`. npm has an older build with the same version number, 1.0.0, whose CLI rejects `--epoch` and `--request-id`. If you run that build or an older checkout, read [Upgrade from npm 1.0.0](#upgrade-from-npm-100) before you install.
 
 In the source checkout, build and install the same tarball used by the acceptance checks:
 
