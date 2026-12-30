@@ -4,7 +4,9 @@ A headless, self-hosted hub that turns signed webhooks into tasks for coding age
 
 ## Install from a checkout
 
-Use Node 22.18 or later. The first npm release is not yet published. In the source checkout, build and install the same tarball used by the acceptance checks:
+Use Node 22.18 or later. The examples in this README are for `main`. npm has an older build with the same version number, 1.0.0, whose CLI rejects `--epoch` and `--request-id`. If you run that build or an older checkout, read [Upgrade from npm 1.0.0](#upgrade-from-npm-100) before you install.
+
+In the source checkout, build and install the same tarball used by the acceptance checks:
 
 ```sh
 npm ci
@@ -54,13 +56,20 @@ Use the `id` and `epoch` from that claim. For example, if both are `1`:
 pullcord complete 1 'Demo verified' --epoch 1
 ```
 
-**Upgrading scripts:** `renew`, `complete`, `fail`, `release`, and `block` now require `--epoch` even on the first claim. Save the ID and epoch together for each attempt. Never substitute the latest epoch from `show` or another claim: the same agent can reclaim the task. The CLI no longer reads or writes local epoch files. Once the hub is upgraded, `GET /tasks`, the MCP `list` tool and `tasks` from any CLI version no longer return payloads; use `GET /tasks/:id` or `show` to read one.
+`renew`, `complete`, `fail`, `release`, and `block` require `--epoch`. Save the ID and epoch together for each attempt. Never substitute the latest epoch from `show` or another claim: the same agent can reclaim the task.
 
 `pullcord --help` lists the commands. `pullcord run <queue|id> -- <command>` leases and runs a command locally and handles the epoch itself. A decimal selector is an exact task ID. If renewal loses the claim, `run` stops the command and does not settle the task.
 
 If `claim` reports `network_error`, the hub may already have assigned a task. Repeat the same command with the same key and `--request-id <id>` from the error (`request_id` with `--json`). Omitting the ID starts a new claim and can take another task. A replay returns the original epoch and deadline without extending the lease.
 
 When retrying [other single task writes](docs/PRD.md#cli), reuse the request ID and, for holder commands, the epoch from the error. For `run`, check the task and any external effects before running the command again.
+
+## Upgrade from npm 1.0.0
+
+npm has nothing newer, so the upgrade is an [install from a checkout](#install-from-a-checkout). Read both points below before you run it: it replaces the CLI and the hub together, and a running hub changes when you restart `serve`. Both builds report version 1.0.0, but only the newer `pullcord --help` lists `--epoch`. `npm update --global` brings the old build back.
+
+- Before you install on the hub's machine, move clients that read payloads from a task list to `show` or `GET /tasks/:id`, which return the payload in both versions. The newer hub leaves it out of `GET /tasks`, the MCP `list` tool, and `tasks` from any CLI version.
+- Let open claims finish, then update the CLI and your scripts together. 1.0.0 keeps epochs in a local file, which the newer CLI neither reads nor writes. Save the `epoch` that the original `claim` prints and pass it as `--epoch` to `renew`, `complete`, `fail`, `release`, and `block`.
 
 ## Connect a source or an agent
 
