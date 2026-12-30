@@ -97,7 +97,9 @@ test('queue claims stop at the first match and read only its payload, and lists 
     'payload',
     'all list fields must precede the payload so SQLite can skip its overflow pages',
   )
-  const reads = { labels: new Set<number>(), payload: new Set<number>() }
+  const index = db.prepare("SELECT sql FROM sqlite_schema WHERE name = 'tasks_by_state'").get()!.sql as string
+  db.exec('DROP INDEX tasks_by_state')
+  const reads = { queue: new Set<number>(), labels: new Set<number>(), payload: new Set<number>() }
   for (const [column, ids] of Object.entries(reads)) {
     db.function(`read_${column}`, { deterministic: true }, (id, value) => {
       ids.add(Number(id))
@@ -106,7 +108,13 @@ test('queue claims stop at the first match and read only its payload, and lists 
     db.exec(`ALTER TABLE tasks RENAME COLUMN ${column} TO stored_${column};
              ALTER TABLE tasks ADD COLUMN ${column} TEXT AS (read_${column}(id, stored_${column}));`)
   }
+  db.exec(index)
+  reads.queue.clear()
   store = new Store(db, () => now)
+
+  assert.equal(store.claim({ queue: 'empty' }, A), null)
+  assert.equal(store.claim({ queue: 'empty/', labels }, A), null)
+  assert.deepEqual(reads.queue, new Set(), 'unrelated queues should be ruled out by the index alone')
 
   assert.equal(store.claim({ queue: 'incidents/', labels }, A)?.dedupeKey, 'P\0match')
   assert.deepEqual(reads.payload, new Set([match.id]))
