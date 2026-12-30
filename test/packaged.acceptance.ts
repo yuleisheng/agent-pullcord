@@ -351,6 +351,9 @@ test('only a valid, fresh signed resolution clears a held claim on packaged serv
   const task = await ok<WireTask>(await hub.post('/tasks/claim', { queue: 'incidents/', request_id: 'claim' }))
   await rejected(await hub.pagerduty('resolved', secret, '2025-02-28T00:00:00Z'), 401, 'unauthorized')
   await rejected(await hub.pagerduty('resolved', secret, '2025-02-29T00:00:00Z'), 400, 'invalid_argument')
+  const withoutZone = '2025-03-01T00:00:00'
+  await rejected(await hub.pagerduty('resolved', 'wrong fixture secret', withoutZone), 401, 'unauthorized')
+  await rejected(await hub.pagerduty('resolved', secret, withoutZone), 400, 'invalid_argument')
   assert.deepEqual(await hub.snapshot(), { tasks: [task], cursor: 2 })
   assert.deepEqual(await hub.events(2), { events: [], cursor: 2 })
   await ok(await hub.pagerduty('resolved'), 202)

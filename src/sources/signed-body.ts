@@ -88,7 +88,13 @@ export function isoTime(value: unknown): number {
 }
 
 export function requireFresh(value: unknown, now: number): void {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || Math.abs(value - now) > MAX_SKEW_MS) {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value)) {
+    throw new SourceError(
+      'invalid_argument',
+      'Use integer Unix milliseconds for Generic or an ISO 8601 timestamp with a time zone for GitHub and PagerDuty.',
+    )
+  }
+  if (Math.abs(value - now) > MAX_SKEW_MS) {
     throw new SourceError('unauthorized', 'Send a signed webhook timestamp within five minutes of the hub clock.')
   }
 }
