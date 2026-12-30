@@ -2,16 +2,20 @@
 
 A headless, self-hosted hub that turns signed webhooks into tasks for coding agents. Agents can work over HTTP, Streamable HTTP MCP, or the `pullcord` CLI. The hub accepts claim-scoped writes only from the current lease holder.
 
-## Install from a checkout
+## Install
 
-Use Node 22.18 or later, but not Node 23. The examples in this README are for `main`. npm has an older build with the same version number, 1.0.0, whose CLI rejects `--epoch` and `--request-id`. If you run that build or an older checkout, read [Upgrade from npm 1.0.0](#upgrade-from-npm-100) before you install.
+Use Node 22.18 or later, but not Node 23: the 2.0.0 hub fails there, and npm installs the old 1.0.0 instead without a warning. If you already run 1.0.0, from npm or a checkout, read [Upgrade from 1.0.0](#upgrade-from-100) first.
 
-In the source checkout, build and install the same tarball used by the acceptance checks:
+```sh
+npm install --global agent-pullcord
+```
+
+To install from a source checkout instead, build the same tarball used by the acceptance checks:
 
 ```sh
 npm ci
 npm pack
-npm install --global ./agent-pullcord-1.0.0.tgz
+npm install --global ./agent-pullcord-2.0.0.tgz
 ```
 
 ## Claim your first task without a provider account
@@ -58,18 +62,27 @@ pullcord complete 1 'Demo verified' --epoch 1
 
 `renew`, `complete`, `fail`, `release`, and `block` require `--epoch`. Save the ID and epoch together for each attempt. Never substitute the latest epoch from `show` or another claim: the same agent can reclaim the task.
 
-`pullcord --help` lists the commands. `pullcord run <queue|id> -- <command>` leases and runs a command locally and handles the epoch itself. A decimal selector is an exact task ID. If renewal loses the claim, `run` stops the command and does not settle the task.
+`pullcord --help` lists the commands. `pullcord run <queue|id> -- <command>` leases and runs a command locally and handles the epoch itself. If that command calls `pullcord` to `renew`, `complete`, `fail`, `release`, or `block` the task, it must pass the `epoch` from the task JSON in `PULLCORD_TASK`. A decimal selector is an exact task ID. If renewal loses the claim, `run` stops the command and does not settle the task.
 
 If `claim` reports `network_error`, the hub may already have assigned a task. Repeat the same command with the same key and `--request-id <id>` from the error (`request_id` with `--json`). Omitting the ID starts a new claim and can take another task. A replay returns the original epoch and deadline without extending the lease.
 
 When retrying [other single task writes](docs/PRD.md#cli), reuse the request ID and, for holder commands, the epoch from the error. For `run`, check the task and any external effects before running the command again.
 
-## Upgrade from npm 1.0.0
+## Upgrade from 1.0.0
 
-npm has nothing newer, so the upgrade is an [install from a checkout](#install-from-a-checkout). Read both points below before you run it: it replaces the CLI and the hub together, and a running hub changes when you restart `serve`. Both builds report version 1.0.0, but only the newer `pullcord --help` lists `--epoch`. `npm update --global` brings the old build back.
+Your database, keys, and sources carry over. One install replaces the CLI and the hub together, so follow these steps in order:
 
-- Before you install on the hub's machine, move clients that read payloads from a task list to `show` or `GET /tasks/:id`, which return the payload in both versions. The newer hub leaves it out of `GET /tasks`, the MCP `list` tool, and `tasks` from any CLI version.
-- Let open claims finish, then update the CLI and your scripts together. 1.0.0 keeps epochs in a local file, which the newer CLI neither reads nor writes. Save the `epoch` that the original `claim` prints and pass it as `--epoch` to `renew`, `complete`, `fail`, `release`, and `block`.
+1. Make these changes first. They work with both versions:
+   - Move clients that read payloads from a task list to `show` or `GET /tasks/:id`. The 2.0.0 hub leaves the payload out of `GET /tasks`, the MCP `list` tool, and `tasks` from any CLI version.
+   - Remove `label` from claim bodies. 1.0.0 ignored it; 2.0.0 rejects the claim with `invalid_argument`.
+   - Do not cut a title, dedupe key, result, or reason in the middle of an emoji, as JavaScript's `slice` can. 2.0.0 rejects that with `invalid_argument` too.
+2. Stop your agents from claiming, and let open claims and `pullcord run` commands finish.
+3. Install 2.0.0 on every machine that runs the hub or the CLI. Leave `serve` running: it stays on 1.0.0 and keeps accepting webhooks until you restart it in step 5.
+4. Change your scripts and keys:
+   - Save the `epoch` that the original `claim` prints and pass it as `--epoch` to `renew`, `complete`, `fail`, `release`, and `block`. 1.0.0 rejects `--epoch` and keeps epochs in a local file, which 2.0.0 neither reads nor writes.
+   - A command started by `pullcord run` needs `--epoch` for these too. Read `epoch` from the JSON in `PULLCORD_TASK`. Without it, a command that calls `block` and then exits 0 leaves the task completed instead of blocked.
+   - `pullcord run` now blocks a task whose command cannot start; 1.0.0 failed it. The task then waits for `unblock`. A key created with `--can` needs `block` for this: add it to that agent's `can` list in the key file.
+5. Restart `serve`, then let your agents claim again.
 
 ## Connect a source or an agent
 
