@@ -134,10 +134,9 @@ test('PagerDuty bounds the signed occurrence time before creating or canceling a
   assert.deepEqual(await pagerDuty(ping, now + 300_001), { action: 'ignore' })
 
   const payload = pagerDutyEvent('incident.resolved')
-  await assert.rejects(
-    pagerDuty({ event: { ...payload.event, occurred_at: '2026-11-25T13:06:43.318' } }),
-    sourceError(401, 'unauthorized'),
-  )
+  for (const occurred_at of [undefined, now, '2026-11-25T13:06:43.318', '2026-11-25T13:06:43+24:00']) {
+    await assert.rejects(pagerDuty({ event: { ...payload.event, occurred_at } }), sourceError(400, 'invalid_argument'))
+  }
   await assert.rejects(
     pagerDuty({ event: { ...payload.event, data: { id: ['PGR0VU2'] } } }),
     sourceError(400, 'invalid_argument'),
@@ -239,16 +238,16 @@ test('GitHub validates the signed calendar date before applying the offset and f
   await assert.rejects(opened('2024-03-01T05:24:59.999+05:30'), sourceError(401, 'unauthorized'))
   await assert.rejects(opened('2024-02-29T19:05:00.001-05:00'), sourceError(401, 'unauthorized'))
 
-  const invalidDate = sourceError(400, 'invalid_argument')
-  await assert.rejects(opened('2024-02-30T05:30:00+05:30'), invalidDate)
-  await assert.rejects(opened('2024-03-00T00:00:00Z'), invalidDate)
-  await assert.rejects(
-    github('workflow_run', {
-      ...githubRun,
-      workflow_run: { ...githubRun.workflow_run, updated_at: '2024-04-31T00:00:00Z' },
-    }),
-    invalidDate,
-  )
+  const invalidTime = sourceError(400, 'invalid_argument')
+  await assert.rejects(opened('2024-02-30T05:30:00+05:30'), invalidTime)
+  await assert.rejects(opened('2024-03-00T00:00:00Z'), invalidTime)
+  await assert.rejects(opened('2024-03-01T00:60:00Z'), invalidTime)
+  for (const updated_at of [undefined, '2024-04-31T00:00:00Z']) {
+    await assert.rejects(
+      github('workflow_run', { ...githubRun, workflow_run: { ...githubRun.workflow_run, updated_at } }),
+      invalidTime,
+    )
+  }
 })
 
 test('GitHub rejects stale events despite fresh unsigned headers or unrelated timestamps', async () => {
@@ -313,6 +312,8 @@ test('Generic HMAC binds the timestamp to the body and rejects stale or malforme
   const freshBody = signedDelivery({ ...payload, timestamp: now }, genericSecret, 'X-Pullcord-Signature').body
   await assert.rejects(readSourceEvent('generic', genericSecret, headers, freshBody, now), unauthorized)
   await assert.rejects(generic(payload), unauthorized)
-  await assert.rejects(generic({ ...payload, timestamp: String(now) }), unauthorized)
+  for (const timestamp of [undefined, String(now), now + 0.5, Number.MAX_SAFE_INTEGER + 1]) {
+    await assert.rejects(generic({ ...payload, timestamp }), sourceError(400, 'invalid_argument'))
+  }
   await assert.rejects(generic({ ...payload, timestamp: now, dedupe_key: '' }), sourceError(400, 'invalid_argument'))
 })
