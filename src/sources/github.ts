@@ -8,6 +8,8 @@ import {
   type SourceEvent,
 } from './signed-body.ts'
 
+const FAILED_CONCLUSIONS = ['failure', 'timed_out', 'startup_failure']
+
 function createTask(
   kind: 'issue' | 'workflow_run',
   resource: Record<string, unknown>,
@@ -43,7 +45,8 @@ export function gitHub(payload: Record<string, unknown>, eventHeader: string | n
     const run = requiredObject(payload.workflow_run, 'workflow_run')
     if (run.status !== 'completed')
       throw new SourceError('invalid_argument', 'workflow_run.status must be completed for a completed event.')
-    if (requiredString(run.conclusion, 'workflow_run.conclusion') !== 'failure') return { action: 'ignore' }
+    if (!FAILED_CONCLUSIONS.includes(requiredString(run.conclusion, 'workflow_run.conclusion')))
+      return { action: 'ignore' }
     requireFresh(isoTime(run.updated_at), now)
     const title = typeof run.display_title === 'string' && run.display_title.trim() ? run.display_title : run.name
     return createTask(
