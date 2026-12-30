@@ -116,7 +116,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   payload TEXT NOT NULL,
   UNIQUE (source, dedupe_key)
 );
-CREATE INDEX IF NOT EXISTS tasks_by_state ON tasks (state, ready_at, id);
+CREATE INDEX IF NOT EXISTS tasks_by_state ON tasks (state, ready_at, id, queue) WHERE state = 'ready';
 CREATE INDEX IF NOT EXISTS tasks_by_lease ON tasks (state, lease_expires_at);
 CREATE TABLE IF NOT EXISTS events (
   seq INTEGER PRIMARY KEY,
