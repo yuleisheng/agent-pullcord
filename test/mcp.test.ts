@@ -352,7 +352,9 @@ test('MCP list rejects unpaired surrogates before reading another queue', { time
   }
   advance(-1)
   assert.deepEqual(await events(), before)
-  assert.deepEqual((await call('list', { queue: replacement })).tasks, [claimed])
+  assert.deepEqual((await call('list', { queue: replacement })).tasks, [
+    { ...claimed, untrusted: { title: claimed.untrusted.title } },
+  ])
   const { tasks } = await call('list', { queue: emoji })
   assert.deepEqual(
     tasks.map(({ id }: { id: number }) => id),
@@ -386,7 +388,8 @@ test(
       visible.tasks.map(({ id }: { id: number }) => id),
       [1],
     )
-    assert.deepEqual(visible.tasks[0].untrusted, untrusted)
+    assert.deepEqual(visible.tasks[0].untrusted, { title: untrusted.title })
+    assert.deepEqual((await a.call('show', { id: 1 })).untrusted, untrusted)
     assert.equal(Object.hasOwn(visible, 'cursor'), false)
     await a.call('show', { id: 2 }, 'not_found')
     await b.call('log', { id: 1, text: 'not authorized' }, 'forbidden')

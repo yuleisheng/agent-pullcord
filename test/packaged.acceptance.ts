@@ -42,6 +42,7 @@ interface WireTask {
   lease_expires_at: number | null
   ready_at: number | null
   retry: 'safe' | 'manual'
+  untrusted: { title: string; payload?: unknown }
 }
 
 interface WireEvent {
@@ -354,7 +355,10 @@ test('only a valid, fresh signed resolution clears a held claim on packaged serv
   const withoutZone = '2025-03-01T00:00:00'
   await rejected(await hub.pagerduty('resolved', 'wrong fixture secret', withoutZone), 401, 'unauthorized')
   await rejected(await hub.pagerduty('resolved', secret, withoutZone), 400, 'invalid_argument')
-  assert.deepEqual(await hub.snapshot(), { tasks: [task], cursor: 2 })
+  assert.deepEqual(await hub.snapshot(), {
+    tasks: [{ ...task, untrusted: { title: task.untrusted.title } }],
+    cursor: 2,
+  })
   assert.deepEqual(await hub.events(2), { events: [], cursor: 2 })
   await ok(await hub.pagerduty('resolved'), 202)
   await ok(await hub.pagerduty('resolved'), 202)

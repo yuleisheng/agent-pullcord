@@ -25,12 +25,12 @@ function tool(name: string, description: string, properties: Record<string, obje
 }
 
 const tools = [
-  tool('list', 'List tasks visible to your key, optionally filtered by queue, state, and labels.', {
-    queue: word,
-    state: word,
-    labels,
-  }),
-  tool('show', 'Read a task and its stored memos.', { id }, ['id']),
+  tool(
+    'list',
+    "List tasks visible to your key, optionally filtered by queue, state, and labels. Use show to read a task's payload.",
+    { queue: word, state: word, labels },
+  ),
+  tool('show', 'Read a task with its payload and stored memos.', { id }, ['id']),
   tool(
     'claim',
     'Claim the oldest ready task in a queue. Wait defaults to zero; call again to keep waiting.',
