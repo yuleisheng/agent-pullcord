@@ -20,9 +20,9 @@ Setup:
 
 Work:
   claim <queue> [--label k=v] [--wait 30s] [--lease 15m]
-  renew <id> [--lease 15m]
-  complete <id> [result] | fail <id> <reason> [--retry]
-  release <id> | block <id> <question>
+  renew <id> --epoch <n> [--lease 15m]
+  complete <id> [result] --epoch <n> | fail <id> <reason> --epoch <n> [--retry]
+  release <id> --epoch <n> | block <id> <question> --epoch <n>
   run <queue|id> -- <command> [args...]
   log <id> <note> | memo <id> <key> [value]
 
@@ -32,11 +32,9 @@ Oversight:
   events [--after <cursor>] [--follow]
 
 Remote commands use PULLCORD_URL and PULLCORD_KEY.
+Use the ID and epoch returned by the original claim for this attempt.
 Single task writes accept --request-id <id>. Reuse it only to retry the same write.
-The run command has external effects and does not accept --request-id.
-With --request-id, claim returns the original epoch without saving it locally.
-For renew, complete, fail, release and block, pass --epoch <n> from the claim.
-These commands require --epoch with --request-id and otherwise default to the saved epoch.`
+The run command has external effects and does not accept --request-id.`
 
 function options<T extends ParseArgsOptionsConfig>(args: string[], schema: T, min: number, max = min) {
   let parsed
@@ -184,11 +182,9 @@ async function dispatch(command: string, args: string[], json: boolean): Promise
   const writeOptions = { 'request-id': { type: 'string' } } as const
   const holderOptions = { ...writeOptions, epoch: { type: 'string' } } as const
 
-  function holderClaim(task: string, values: { epoch?: string; 'request-id'?: string }) {
-    const id = integer(task, 1, 'task ID')
-    if (values.epoch !== undefined) return { id, epoch: integer(values.epoch, 1, 'epoch') }
-    if (values['request-id'] !== undefined) invalid('With --request-id, pass --epoch from the original claim.')
-    return client.savedClaim(id)
+  function holderClaim(task: string, epoch: string | undefined) {
+    if (epoch === undefined) invalid('Pass --epoch from the original claim.')
+    return { id: integer(task, 1, 'task ID'), epoch: integer(epoch, 1, 'for --epoch') }
   }
 
   switch (command) {
@@ -234,7 +230,7 @@ async function dispatch(command: string, args: string[], json: boolean): Promise
         values,
       } = options(args, { ...holderOptions, lease: { type: 'string' } }, 1)
       const lease = seconds(values.lease, '--lease')
-      return client.holder(command, holderClaim(id, values), { lease, request_id: values['request-id'] })
+      return client.holder(command, holderClaim(id, values.epoch), { lease, request_id: values['request-id'] })
     }
     case 'complete':
     case 'fail':
@@ -253,7 +249,7 @@ async function dispatch(command: string, args: string[], json: boolean): Promise
         count,
         command === 'complete' ? 2 : count,
       )
-      const claim = holderClaim(id, values)
+      const claim = holderClaim(id, values.epoch)
       const body =
         command === 'complete'
           ? { result: text }
@@ -357,8 +353,6 @@ try {
       : `the original --request-id value: ${JSON.stringify(request_id)}`
     message += ` The write may have succeeded. Retry the same command with the same key and ${option}`
     if (epoch !== undefined) message += ` --epoch ${epoch}`
-    if (command === 'claim')
-      message += '\nThis retry does not save the epoch. Use --epoch from the result on later holder commands.'
   } else if (code === 'network_error') {
     message +=
       command === 'run' ? ' Check the task and any external effects before running the command again.' : ' Try again.'
