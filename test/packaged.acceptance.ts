@@ -257,9 +257,10 @@ async function connectMcp(hub: Hub, auth: { Authorization: string }, origin = hu
 
 test('signed webhook numbers survive claim, restart, replay, CLI and MCP', { timeout: 20_000 }, async (t) => {
   const ws = workspace('numbers')
-  const samples =
-    '"samples":[1234567890123456789,1e400,1e-400,0.1234567890123456789,-0,42,-3.25,"1234567890123456789","1e400"]'
-  const body = `{"timestamp":${ws.now()},"dedupe_key":"numbers","title":"Numbers","nested":{${samples}}}`
+  const quoted = JSON.stringify('"1e400" and \\1234567890123456789')
+  const samples = `"samples":[1234567890123456789,1e400,1e-400,0.1234567890123456789,-0,42,-3.25,"1234567890123456789",${quoted}]`
+  const nested = `${'['.repeat(3_000)}{${samples}}${']'.repeat(3_000)}`
+  const body = `{"timestamp":${ws.now()},"dedupe_key":"numbers","title":"Numbers","nested":${nested}}`
   const deliver = (hub: Hub) => hub.signed('safe', 'X-Pullcord-Signature', 'sha256=', providers[1].secret, body)
   const claim = { queue: 'incidents/safe', request_id: 'claim-numbers' }
   const check = (raw: string) => assert.ok(raw.includes(samples), raw)
