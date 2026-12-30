@@ -92,6 +92,11 @@ test('queue claims stop at the first match and read only its payload, and lists 
 
   const db = new DatabaseSync(path)
   t.after(() => db.close())
+  assert.equal(
+    db.prepare('PRAGMA table_info(tasks)').all().at(-1)?.name,
+    'payload',
+    'all list fields must precede the payload so SQLite can skip its overflow pages',
+  )
   const reads = { labels: new Set<number>(), payload: new Set<number>() }
   for (const [column, ids] of Object.entries(reads)) {
     db.function(`read_${column}`, { deterministic: true }, (id, value) => {

@@ -100,7 +100,6 @@ CREATE TABLE IF NOT EXISTS tasks (
   severity TEXT,
   labels TEXT NOT NULL,
   source_url TEXT,
-  payload TEXT NOT NULL,
   adapter TEXT,
   retry TEXT NOT NULL CHECK (retry IN ('safe', 'manual')),
   max_attempts INTEGER NOT NULL CHECK (max_attempts >= 1),
@@ -114,6 +113,7 @@ CREATE TABLE IF NOT EXISTS tasks (
   reason TEXT,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
+  payload TEXT NOT NULL,
   UNIQUE (source, dedupe_key)
 );
 CREATE INDEX IF NOT EXISTS tasks_by_state ON tasks (state, ready_at, id);
