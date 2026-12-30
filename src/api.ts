@@ -330,8 +330,9 @@ async function holderWrite(
   requireAction(agent, action)
   const id = taskId(part)
   const body = await jsonBody(request)
-  const epoch = integer(body.epoch, 'epoch')
-  if (epoch < 1) invalid('epoch must be the positive integer returned by claim.')
+  const { epoch } = body
+  if (typeof epoch !== 'number' || !Number.isSafeInteger(epoch) || epoch < 1)
+    invalid('epoch must be the positive integer returned by claim.')
   const who = { actor: agent.actor, epoch, requestId: nonempty(body.request_id, 'request_id') }
   request.signal.throwIfAborted()
   requireTaskQueue(store, agent, id)
